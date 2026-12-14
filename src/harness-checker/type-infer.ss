@@ -39,7 +39,10 @@
   ;; param-arities: alist of (fn-name fixed-count has-rest?) from Pass 1
   ;; Returns: list of type-error records
   (define (check-types exprs signatures param-types param-arities)
-    (let ((errors '()))
+    (let ((errors '())
+          ;; While a let body is probed for its set! values (HC-78), an alist
+          ;; of (symbol . type), one entry per set!; #f otherwise
+          (set-log #f))
 
       (define (record-error! err)
         (set! errors (cons err errors)))
@@ -107,7 +110,9 @@
                ;; Set!
                ((eq? head 'set!)
                 (when (and (pair? (cdr expr)) (pair? (cddr expr)))
-                  (infer (caddr expr) env))
+                  (let ((t (infer (caddr expr) env)))
+                    (when set-log
+                      (set! set-log (cons (cons (cadr expr) t) set-log)))))
                 type:void)
 
                ;; Cond
@@ -131,7 +136,9 @@
 
                ;; And/or. A later operand of an and runs only when the earlier
                ;; ones were true, so a bound symbol used as an operand is
-               ;; narrowed for the rest of the chain (HC-77).
+               ;; narrowed for the rest of the chain (HC-77). A later operand
+               ;; of an or runs only when the earlier ones were #f, so x in an
+               ;; operand (not x) is narrowed the same way (HC-78).
                ((memq head '(and or))
                 (let ((sub-exprs (cdr expr)))
                   (if (null? sub-exprs)
@@ -143,9 +150,12 @@
                                   (or-false t)
                                   t)
                               (loop (cdr remaining)
-                                    (if (eq? head 'and)
-                                        (narrow-truthy (car remaining) env)
-                                        env))))))))
+                                    (cond
+                                      ((eq? head 'and)
+                                       (narrow-truthy (car remaining) env))
+                                      ((negated-symbol (car remaining) env)
+                                       => (lambda (sym) (narrow-truthy sym env)))
+                                      (else env)))))))))
 
                ;; Case
                ((eq? head 'case)
@@ -192,6 +202,12 @@
                     env)
               env)))
 
+      ;; x when test is (not x) and not is the builtin, else #f.
+      (define (negated-symbol test env)
+        (and (pair? test) (eq? (car test) 'not) (not (assq 'not env))
+             (pair? (cdr test)) (symbol? (cadr test)) (null? (cddr test))
+             (cadr test)))
+
       ;; ---------------------------------------------------------------
       ;; Infer type of quoted data
       ;; ---------------------------------------------------------------
@@ -232,7 +248,8 @@
                 (map (lambda (p) (cons p type:any)) params))
                (new-env (append param-types-local env)))
           ;; Infer body in new env
-          (let ((return-type (infer-body body new-env)))
+          (let ((return-type
+                 (scoped-log params (lambda () (infer-body body new-env)))))
             (make-type-fn (map (lambda (_) type:any) params) return-type))))
 
       ;; ---------------------------------------------------------------
@@ -314,7 +331,7 @@
                                     bindings)
                                '()))
                           (new-env (append bind-env env)))
-                     (infer-body body new-env))))
+                     (infer-let-body body new-env (map car bindings)))))
 
                 ;; Regular let/letrec/let*
                 (else
@@ -362,7 +379,85 @@
                                         bindings)
                                    env))))
                               (new-env bind-env))
-                         (infer-body body new-env)))))))))
+                         (infer-let-body body new-env (map car bindings))))))))))
+
+      ;; A let-bound variable holds every value a set! in the body assigns
+      ;; it, not only its init (HC-78). When the body has a set! of a bound
+      ;; variable, a first pass logs each set! value's type and its errors
+      ;; are dropped; the body is then checked with each such variable
+      ;; widened to the union of its init and set! types. Any stays Any, and
+      ;; a type still holding a signature's type variable, like cons's
+      ;; (Pair a b), widens to Any: a union with it would reject a list.
+      ;; A #f among them survives as (U False Any), so a use is accepted
+      ;; only where a test has narrowed the #f away. The log is keyed by
+      ;; name, so a let or lambda drops the entries for names it binds.
+      (define (infer-let-body body env vars)
+        (if (not (exists (lambda (v) (sets? v body)) vars))
+            (infer-body body env)
+            (let ((saved-errors errors)
+                  (saved-log set-log))
+              (set! set-log '())
+              (infer-body body env)
+              (let ((log set-log))
+                (set! errors saved-errors)
+                (set! set-log saved-log)
+                (scoped-log vars
+                  (lambda () (infer-body body (widen-set-vars vars log env))))))))
+
+      ;; Runs thunk, then drops the set! entries it logged for vars.
+      (define (scoped-log vars thunk)
+        (let* ((before set-log)
+               (result (thunk)))
+          (when set-log
+            (set! set-log
+                  (let strip ((l set-log))
+                    (cond
+                      ((eq? l before) l)
+                      ((memq (caar l) vars) (strip (cdr l)))
+                      (else (cons (car l) (strip (cdr l))))))))
+          result))
+
+      (define (sets? var form)
+        (and (pair? form)
+             (not (eq? (car form) 'quote))
+             (or (and (eq? (car form) 'set!) (pair? (cdr form))
+                      (eq? (cadr form) var))
+                 (sets? var (car form))
+                 (sets? var (cdr form)))))
+
+      (define (widen-set-vars vars log env)
+        (fold-left
+         (lambda (acc v)
+           (let ((assigned (map cdr (filter (lambda (e) (eq? (car e) v)) log))))
+             (if (null? assigned)
+                 acc
+                 (cons (cons v (widen (env-lookup v env) assigned)) acc))))
+         env
+         vars))
+
+      (define (widen t assigned)
+        (let ((members
+               (apply append
+                      (map (lambda (u)
+                             (if (type-union? u) (type-union-members u) (list u)))
+                           (cons t assigned)))))
+          (cond
+            ((not (exists (lambda (u) (or (type-any? u) (mentions-type-var? u)))
+                          members))
+             (simplify-union members))
+            ((exists (lambda (u) (type=? u type:false)) members)
+             (make-type-union (list type:false type:any)))
+            (else type:any))))
+
+      ;; Types are tagged vectors whose fields hold types, lists of types
+      ;; and record field alists, so a walk over all three finds a var.
+      (define (mentions-type-var? t)
+        (cond
+          ((type-var? t) #t)
+          ((vector? t) (mentions-type-var? (vector->list t)))
+          ((pair? t) (or (mentions-type-var? (car t))
+                         (mentions-type-var? (cdr t))))
+          (else #f)))
 
       ;; ---------------------------------------------------------------
       ;; Begin

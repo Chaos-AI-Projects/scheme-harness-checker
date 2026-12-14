@@ -708,6 +708,142 @@
   (not (crashes? "(do ((i 0)))")))
 
 ;; ===================================================================
+;; Test Group: set! widens a let-bound variable (HC-78)
+;; ===================================================================
+(display "Test group: set! widening") (newline)
+
+;; From anthropic-claude-opus-5.5's HumanEval_20_find_closest_elements attempt:
+;; the guarded (< d best-d) passes, while the unguarded (<= best-a best-b)
+;; after the loop is still rejected, since a list of one leaves both #f
+(let ((result (check-source-types
+               "(define (closest numbers)
+                  (let* ((v (list->vector numbers)) (n (vector-length v))
+                         (best-a #f) (best-b #f) (best-d #f))
+                    (do ((i 0 (+ i 1))) ((= i n))
+                      (do ((j (+ i 1) (+ j 1))) ((= j n))
+                        (let* ((a (vector-ref v i)) (b (vector-ref v j)) (d (abs (- a b))))
+                          (when (or (not best-d) (< d best-d))
+                            (set! best-d d) (set! best-a a) (set! best-b b)))))
+                    (if (<= best-a best-b) (list best-a best-b) (list best-b best-a))))")))
+  (assert-error-count "best-so-far loop: only the unguarded use is rejected" 2
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f xs) (let ((best #f)) (for-each (lambda (x) (when (< x best) (set! best x))) xs) best))")))
+  (assert-has-type-error "a set! of Any keeps the #f the variable started with" '<
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f xs) (let ((best 0)) (set! best #f) (for-each (lambda (x) (set! best x)) xs) (< 1 best)))")))
+  (assert-has-type-error "a set! of #f is kept beside Any" '<
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f xs) (let ((best #f)) (for-each (lambda (x) (when (or (not best) (< x best)) (set! best x))) xs) best))")))
+  (assert-no-errors "set! inside a for-each lambda widens"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((best #f)) (set! best (length l)) (or (not best) (< 1 best))))")))
+  (assert-no-errors "let: set! of a Number widens #f to (U Number False)"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let* ((best #f)) (set! best (length l)) (or (not best) (< 1 best))))")))
+  (assert-no-errors "let*: set! widens"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (letrec ((best #f)) (set! best (length l)) (or (not best) (< 1 best))))")))
+  (assert-no-errors "letrec: set! widens"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let loop ((best #f)) (set! best (length l)) (or (not best) (< 1 best))))")))
+  (assert-no-errors "named let: set! widens"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((best #f)) (set! best (length l)) (< 1 best)))")))
+  (assert-has-type-error "widening keeps the #f the variable started with" '<
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (let ((n 0)) (set! n \"x\") (+ n 1)))")))
+  (assert-has-type-error "widening adds a set! value of another type" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (let ((n 0)) (set! n (string-length \"x\")) (+ n 1)))")))
+  (assert-no-errors "a set! of the same type changes nothing"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (let ((n 0)) (set! n (car 1)) n))")))
+  (assert-error-count "errors in a set! body are reported once" 1
+    (get-type-errors result)))
+
+;; cons returns (Pair a b) over signature type variables, which no List
+;; accepts, so a set! of it must widen to Any (qwen3.5-latest's HumanEval_34)
+(let ((result (check-source-types
+               "(define (f l) (let ((acc '())) (for-each (lambda (x) (set! acc (cons x acc))) l) (reverse acc)))")))
+  (assert-no-errors "an accumulator consed by set! stays a list"
+    (get-type-errors result)))
+
+;; An if of a Number and an Any types as (U Number Any): an Any inside a
+;; union widens to Any too (gemma4-31b-cloud's HumanEval_36 attempt 3)
+(let ((result (check-source-types
+               "(define (f c x) (let ((n 0)) (set! n (if c 0 x)) (+ n 1)))")))
+  (assert-no-errors "a set! of a union holding Any widens to Any"
+    (get-type-errors result)))
+
+(assert-true "a let with no body does not crash the set! scan"
+  (not (crashes? "(let ((x 1)))")))
+
+;; An inner let probing inside an outer probe restores the outer log
+(let ((result (check-source-types
+               "(define (f) (let ((n 0)) (let ((k 0)) (set! k 1) (set! n \"s\")) (+ n 1)))")))
+  (assert-has-type-error "a set! inside a nested probing let widens the outer variable" '+
+    (get-type-errors result)))
+
+;; A set! of a name an inner binding shadows does not widen the outer one
+(let ((result (check-source-types
+               "(define (f) (let ((n 0)) (let ((n \"a\")) (set! n \"b\") n) (+ n 1)))")))
+  (assert-no-errors "a set! of a let-shadowed name stays inside"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((n 0)) (for-each (lambda (n) (set! n \"x\")) l) (+ n 1)))")))
+  (assert-no-errors "a set! of a lambda parameter stays inside"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((n 0)) (for-each (lambda (m) (set! n \"x\")) l) (+ n 1)))")))
+  (assert-has-type-error "a set! inside a lambda of another name widens" '+
+    (get-type-errors result)))
+
+;; (or (not x) e): e runs only when x is truthy, so x loses its #f there
+(let ((result (check-source-types
+               "(define (f s) (let ((m (string->number s))) (or (not m) (>= m 1))))")))
+  (assert-no-errors "or after (not m) narrows m"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f s) (let ((m (string->number s))) (or (not (string? s)) (>= m 1))))")))
+  (assert-has-type-error "or after (not <non-symbol>) narrows nothing" '>=
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f s) (let ((m (string->number s))) (or (not m) (>= m 1)) (>= m 1)))")))
+  (assert-error-count "or narrowing does not outlive the or" 1
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f s not) (let ((m (string->number s))) (or (not m) (>= m 1))))")))
+  (assert-has-type-error "a rebound not narrows nothing" '>=
+    (get-type-errors result)))
+
+;; ===================================================================
 ;; Summary
 ;; ===================================================================
 (newline)

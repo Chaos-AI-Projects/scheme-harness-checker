@@ -451,6 +451,66 @@
                    '(= -))))
   (assert-violations-empty "case-lambda internal defines are mutually visible" violations))
 
+;; --- Test: a call through a rebound keyword ---
+(display "Test group: call through a rebound keyword") (newline)
+
+;; HC-79: once a keyword is bound, (let begin-unsafe (let ((e 1)) e)) is a
+;; call that Chez accepts, so the syntax pass lets it through. The walker
+;; must still reject the program rather than raise while destructuring it
+;; as a named let.
+
+;; (identifier . context) per violation, or (crashed . message)
+(define (violations-of source)
+  (guard (e (#t (list (cons 'crashed (if (message-condition? e)
+                                         (condition-message e)
+                                         e)))))
+    (map (lambda (v) (cons (wl-violation-identifier v) (wl-violation-context v)))
+         (check-source source '()))))
+
+(define (assert-shadows test-name keyword source)
+  (let ((found (violations-of source)))
+    (assert-equal test-name
+                  (list keyword 'shadows-keyword)
+                  (if (member (cons keyword 'shadows-keyword) found)
+                      (list keyword 'shadows-keyword)
+                      found))))
+
+(assert-shadows "let parameter, then let called as a named let" 'let
+                "(define (f let) (let begin-unsafe (let ((e 1)) e)))")
+(assert-shadows "top-level define of let, then let called" 'let
+                "(define let 1) (let begin-unsafe (let ((e 1)) e))")
+(assert-shadows "let defined in a library body, then called" 'let
+                "(library (m) (export) (import (rnrs)) (define let 1) (let begin-unsafe (let ((e 1)) e)))")
+(assert-shadows "let defined in a top-level begin, then called" 'let
+                "(begin (define let 1)) (let begin-unsafe (let ((e 1)) e))")
+
+;; A form one operand longer than the keyword allows is a call, so its
+;; would-be binding names are free references
+(let ((violations (check-source "(define (f let) (let ((x 1 2)) 3))" '())))
+  (assert-violations "let call with a three-element binding" '(let x) violations))
+(let ((violations (check-source "(define (f let) (let loop ((x 1 2)) 3))" '())))
+  (assert-violations "named let call with a three-element binding" '(let loop x) violations))
+(let ((violations (check-source "(define (f letrec) (letrec ((x 1 2)) 3))" '())))
+  (assert-violations "letrec call with a three-element binding" '(letrec x) violations))
+(let ((violations (check-source "(define (f do) (do ((x 1 2 3)) (4)))" '())))
+  (assert-violations "do call with a four-element binding" '(do x) violations))
+
+;; Every keyword, called through a parameter of that name with operands
+;; Chez reads as expressions but the keyword's own grammar would not accept
+(for-each
+ (lambda (keyword)
+   (for-each
+    (lambda (operands)
+      (let ((name (symbol->string keyword)))
+        (assert-shadows (string-append "(" name " " operands ") through a binding")
+                        keyword
+                        (string-append "(define (f " name ") (" name " " operands "))"))))
+    '("1" "1 2" "(1) 2" "(x) 2" "(x 1 2) 3" "x (1) 2" "x (y) 2"
+      "((x)) (y) 2" "x ((y 1 2 3)) 2" "(1 2) (3) 4")))
+ '(define lambda let letrec letrec* let* case-lambda do let-values
+   case guard parameterize set! quote begin if cond when unless and
+   or define-syntax syntax-case syntax-rules else =>))
+
 ;; --- Summary ---
 (newline)
 (display "Results: ")

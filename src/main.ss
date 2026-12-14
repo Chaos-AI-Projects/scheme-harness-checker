@@ -114,6 +114,19 @@
          (newline))
        wl-violations))
 
+    ;; The passes below read a call through a bound keyword as the keyword
+    ;; and raise taking it apart, so stop here (HC-79). The whitelist walker
+    ;; does not enter a macro form, so a keyword bound inside one is never
+    ;; reported as shadowed; stop on the macro form too.
+    (when (exists (lambda (v)
+                    (or (eq? (wl-violation-context v) 'shadows-keyword)
+                        (memq (wl-violation-identifier v)
+                              '(define-syntax syntax-case syntax-rules))))
+                  wl-violations)
+      (display (length wl-violations))
+      (display " violation(s) total.") (newline)
+      (exit 1))
+
     ;; Load type signatures once if provided (shared by type checker and termination analysis)
     ;; Merge with tool schemas if --tool-schemas is specified
     (let ((signatures (let ((base-sigs (if signatures-path

@@ -64,6 +64,17 @@ run tests/cli/define-without-name.ss
 check "(define) is rejected, not a hang" "$([ $rc = 1 ]; echo $?)"
 check "(define) is reported" "$(has 'SYNTAX VIOLATIONS:')"
 
+for f in parameter top-level library; do
+  run tests/cli/rebound-let-$f.ss
+  check "let rebound ($f) then called is rejected, not a crash" "$([ $rc = 1 ]; echo $?)"
+  check "let rebound ($f) is reported as shadowing" "$(has 'let (shadows-keyword)')"
+done
+
+for f in define-syntax syntax-rules; do
+  run tests/cli/rebound-let-$f.ss
+  check "keyword rebound inside $f is rejected, not a crash" "$([ $rc = 1 ]; echo $?)"
+done
+
 echo
 echo "Results: $pass passed, $fail failed"
 [ "$fail" = 0 ]

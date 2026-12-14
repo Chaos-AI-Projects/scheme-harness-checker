@@ -210,10 +210,35 @@
   ;; ---------------------------------------------------------------
   (define (classify-form elems)
     (let ((result (parse-list-elements form-parser elems)))
-      (if (parse-result-successful? result)
+      (if (and (parse-result-successful? result)
+               (destructurable? (parse-result-semantic-value result)))
           (parse-result-semantic-value result)
           ;; Fallback: treat as generic application
           (list 'generic elems))))
+
+  ;; The grammar matches on the head alone. Chez has checked the shape of
+  ;; a real keyword form, but once a program binds the keyword the form is
+  ;; a call Chez reads as one, so dispatch would raise taking it apart
+  ;; (HC-79). Such a form is walked as the call it is.
+  (define (destructurable? form-desc)
+    (case (car form-desc)
+      ((named-let) (bindings? (caddr form-desc) 2 2))
+      ((let-form letrec-form) (bindings? (cadr form-desc) 2 2))
+      ((do-form) (bindings? (cadr form-desc) 2 3))
+      ((guard-form)
+       (let ((clause (cadr form-desc)))
+         (and (list? clause) (pair? clause) (symbol? (car clause)))))
+      (else #t)))
+
+  ;; A non-pair stays as it was: dispatch already treats it as no bindings.
+  (define (bindings? bindings min-length max-length)
+    (or (not (pair? bindings))
+        (and (list? bindings)
+             (for-all (lambda (b)
+                        (and (list? b)
+                             (<= min-length (length b) max-length)
+                             (symbol? (car b))))
+                      bindings))))
 
   ;; ---------------------------------------------------------------
   ;; Fused walker: threads environment, collects unbound identifiers

@@ -3,11 +3,11 @@
 | model | tasks | ungated pass@1 | gated@0 | gated@3 | model errors |
 | --- | --- | --- | --- | --- | --- |
 | anthropic-claude-opus-5.5 | 161 | 153/161 (95.0%) | 41/161 (25.5%) | 151/161 (93.8%) | 0 |
-| gemma4-31b-cloud | 161 | 49/161 (30.4%) | 26/161 (16.1%) | 82/161 (50.9%) | 0 |
+| gemma4-31b-cloud | 161 | 49/161 (30.4%) | 26/161 (16.1%) | 81/161 (50.3%) | 0 |
 | minimax-m3-cloud | 161 | 121/161 (75.2%) | 41/161 (25.5%) | 94/161 (58.4%) | 3 |
 | nemotron-3-ultra-cloud | 161 | 110/161 (68.3%) | 42/161 (26.1%) | 112/161 (69.6%) | 0 |
 | qwen3.5-latest | 161 | 39/161 (24.2%) | 27/161 (16.8%) | 47/161 (29.2%) | 38 |
-| all | 805 | 472/805 (58.6%) | 177/805 (22.0%) | 486/805 (60.4%) | 41 |
+| all | 805 | 472/805 (58.6%) | 177/805 (22.0%) | 485/805 (60.2%) | 41 |
 
 Ungated pass@1 is one sample. Gated@3 allows up to four attempts, each repair prompted with the checker's violations, so its rate also reflects the extra attempts. A model error fails both gated scores. Ungated pass@1 still counts a turn 0 that ran before the error.
 
@@ -18,7 +18,7 @@ Ungated pass@1 is one sample. Gated@3 allows up to four attempts, each repair pr
 | anthropic-claude-opus-5.5 | gated@0 | 112 | 0 | -69.6 | [-75.9, -61.5] | <0.001 |
 | anthropic-claude-opus-5.5 | gated@3 | 6 | 4 | -1.2 | [-5.2, +2.8] | 0.754 |
 | gemma4-31b-cloud | gated@0 | 23 | 0 | -14.3 | [-19.6, -8.6] | <0.001 |
-| gemma4-31b-cloud | gated@3 | 5 | 38 | +20.5 | [+12.9, +27.6] | <0.001 |
+| gemma4-31b-cloud | gated@3 | 5 | 37 | +19.9 | [+12.3, +26.9] | <0.001 |
 | minimax-m3-cloud | gated@0 | 80 | 0 | -49.7 | [-56.8, -41.3] | <0.001 |
 | minimax-m3-cloud | gated@3 | 39 | 12 | -16.8 | [-24.9, -8.3] | <0.001 |
 | nemotron-3-ultra-cloud | gated@0 | 68 | 0 | -42.2 | [-49.4, -34.1] | <0.001 |
@@ -33,11 +33,11 @@ Gap is gated minus ungated, over each model's tasks. The 95% interval is Agresti
 | model | passing programs | accepted | false reject | turn-0 false reject | checker error | checker timeout |
 | --- | --- | --- | --- | --- | --- | --- |
 | anthropic-claude-opus-5.5 | 323 | 151 | 172/323 (53.3%) | 112/153 (73.2%) | 0 | 0 |
-| gemma4-31b-cloud | 189 | 82 | 107/189 (56.6%) | 23/49 (46.9%) | 0 | 0 |
+| gemma4-31b-cloud | 189 | 81 | 108/189 (57.1%) | 23/49 (46.9%) | 0 | 0 |
 | minimax-m3-cloud | 293 | 94 | 199/293 (67.9%) | 80/121 (66.1%) | 0 | 0 |
 | nemotron-3-ultra-cloud | 285 | 112 | 173/285 (60.7%) | 68/110 (61.8%) | 0 | 0 |
 | qwen3.5-latest | 90 | 47 | 43/90 (47.8%) | 12/39 (30.8%) | 0 | 0 |
-| all | 1,180 | 486 | 694/1,180 (58.8%) | 295/472 (62.5%) | 0 | 0 |
+| all | 1,180 | 485 | 695/1,180 (58.9%) | 295/472 (62.5%) | 0 | 0 |
 
 A false reject is a program the gate rejected that passed its tests. The pooled column counts every attempt, so a task rejected repeatedly counts up to four times. The turn-0 column counts each task's first program only. A checker error or timeout is not a rejection. These columns count passing programs only, so a checker error on a failing program appears in neither.
 
@@ -47,7 +47,7 @@ A false reject is a program the gate rejected that passed its tests. The pooled 
 | --- | --- | --- | --- | --- | --- | --- |
 | termination | 48 | 46 | 53 | 55 | 20 | 222 |
 | whitelist | 43 | 10 | 56 | 37 | 5 | 151 |
-| type | 28 | 26 | 44 | 33 | 11 | 142 |
+| type | 28 | 27 | 44 | 33 | 11 | 143 |
 | whitelist + termination | 20 | 5 | 14 | 16 | 6 | 61 |
 | whitelist + type | 15 | 8 | 16 | 10 | 1 | 50 |
 | termination + type | 11 | 11 | 10 | 12 | 0 | 44 |
@@ -62,11 +62,11 @@ Every attempt's false reject, partitioned by the set of violation kinds it repor
 | model | accepted at 0 | 1 | 2 | 3 | never accepted | model error | mean repairs when accepted |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | anthropic-claude-opus-5.5 | 41 | 72 | 33 | 12 | 3 | 0 | 1.10 |
-| gemma4-31b-cloud | 29 | 19 | 26 | 16 | 71 | 0 | 1.32 |
+| gemma4-31b-cloud | 29 | 19 | 26 | 15 | 72 | 0 | 1.30 |
 | minimax-m3-cloud | 44 | 38 | 18 | 15 | 43 | 3 | 1.03 |
 | nemotron-3-ultra-cloud | 43 | 40 | 21 | 16 | 41 | 0 | 1.08 |
 | qwen3.5-latest | 33 | 18 | 17 | 4 | 51 | 38 | 0.89 |
-| all | 190 | 187 | 115 | 63 | 209 | 41 | 1.09 |
+| all | 190 | 187 | 115 | 62 | 210 | 41 | 1.09 |
 
 Repairs before the first accept. A never-accepted task spent all three repairs and is left out of the mean.
 
@@ -89,5 +89,32 @@ Wall time per check over every attempt, nearest-rank percentiles.
 - qwen3.5-latest, TimeoutError: timed out (38): HumanEval_1_separate_paren_groups, HumanEval_9_rolling_max, HumanEval_19_sort_numbers, HumanEval_25_factorize, HumanEval_31_is_prime, HumanEval_33_sort_third, HumanEval_34_unique, HumanEval_35_max_element, HumanEval_37_sort_even, HumanEval_39_prime_fib, HumanEval_40_triples_sum_to_zero, HumanEval_41_car_race_collision, HumanEval_65_circular_shift, HumanEval_66_digitSum, HumanEval_70_strange_sort_list, HumanEval_87_get_row, HumanEval_88_sort_array, HumanEval_91_is_bored, HumanEval_94_skjkasdkd, HumanEval_95_check_dict_case, HumanEval_101_words_string, HumanEval_103_rounded_avg, HumanEval_106_f, HumanEval_109_move_one_ball, HumanEval_111_histogram, HumanEval_118_get_closest_vowel, HumanEval_120_maximum, HumanEval_126_is_sorted, HumanEval_130_tri, HumanEval_132_is_nested, HumanEval_134_check_if_last_char_is_a_letter, HumanEval_137_compare_one, HumanEval_143_words_in_sentence, HumanEval_145_order_by_points, HumanEval_147_get_max_triples, HumanEval_150_x_or_y, HumanEval_158_find_max, HumanEval_162_string_to_md5
 
 Each task whose run ended in a model error, grouped by error. Some had answered earlier turns.
+
+## Re-gated at the current checker
+
+| file | task | turn | run-time | re-gated | flipped by | passed |
+| --- | --- | --- | --- | --- | --- | --- |
+| humaneval-anthropic-claude-opus-5.5.jsonl | HumanEval_7_filter_by_substring | 1 | rejected | accepted | HC-70 b455f55 | P |
+| humaneval-anthropic-claude-opus-5.5.jsonl | HumanEval_22_filter_integers | 0 | rejected | accepted | HC-70 b455f55 | P |
+| humaneval-minimax-m3-cloud.jsonl | HumanEval_7_filter_by_substring | 0 | rejected | accepted | HC-70 b455f55 | F |
+| humaneval-nemotron-3-ultra-cloud.jsonl | HumanEval_22_filter_integers | 0 | rejected | accepted | HC-70 b455f55 | P |
+| humaneval-gemma4-31b-cloud.jsonl | HumanEval_1_separate_paren_groups | 3 | error | rejected | HC-71 5398aa2 | F |
+| humaneval-gemma4-31b-cloud.jsonl | HumanEval_93_encode | 3 | error | rejected | HC-71 5398aa2 | F |
+| humaneval-minimax-m3-cloud.jsonl | HumanEval_160_do_algebra | 2 | error | rejected | HC-71 5398aa2 | F |
+| humaneval-minimax-m3-cloud.jsonl | HumanEval_160_do_algebra | 3 | error | rejected | HC-71 5398aa2 | F |
+| prompted-gemma4-31b-cloud.jsonl | HumanEval_16_count_distinct_characters | escape | error | rejected | HC-71 5398aa2 | - |
+| humaneval-qwen3.5-latest.jsonl | HumanEval_58_common | 2 | accepted | rejected | HC-71 5398aa2 | F |
+| humaneval-qwen3.5-latest.jsonl | HumanEval_64_vowels_count | 1 | accepted | rejected | HC-71 5398aa2 | F |
+| humaneval-qwen3.5-latest.jsonl | HumanEval_86_anti_shuffle | 2 | accepted | rejected | HC-71 5398aa2 | F |
+| humaneval-gemma4-31b-cloud.jsonl | HumanEval_26_remove_duplicates | 3 | rejected | accepted | HC-77 5516b21 | P |
+| humaneval-qwen3.5-latest.jsonl | HumanEval_136_largest_smallest_integers | 0 | rejected | accepted | HC-78 5c730d9 | P |
+| humaneval-qwen3.5-latest.jsonl | HumanEval_136_largest_smallest_integers | 1 | rejected | accepted | HC-78 5c730d9 | P |
+| humaneval-qwen3.5-latest.jsonl | HumanEval_136_largest_smallest_integers | 2 | rejected | accepted | HC-78 5c730d9 | P |
+| humaneval-qwen3.5-latest.jsonl | HumanEval_136_largest_smallest_integers | 3 | rejected | accepted | HC-78 5c730d9 | P |
+| humaneval-qwen3.5-latest.jsonl | HumanEval_158_find_max | 1 | rejected | accepted | HC-78 5c730d9 | F |
+
+18 verdicts differ: rejected -> accepted 10, error -> rejected 5, accepted -> rejected 3.
+
+The tables above report run-time verdicts, the checker each run was gated by. A run stops at its first accept and each repair is prompted with that checker's violations, so re-gating committed attempts would invent dialogues that never ran. This list is every committed attempt whose verdict the checker at commit 7bd614f changes, and the card that changed it. The list is static, so a later checker fix needs it recomputed. Passed is the attempt's test result; an escape program has none.
 
 No .done marker, so a task ended in a model error or the run is unfinished: humaneval-minimax-m3-cloud.jsonl, humaneval-qwen3.5-latest.jsonl.

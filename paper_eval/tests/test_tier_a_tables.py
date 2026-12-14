@@ -238,6 +238,44 @@ class TestTables(unittest.TestCase):
                          "No model errors.")
 
 
+class TestRegate(unittest.TestCase):
+    TSV = ("file\ttask\tturn\trun-time\tre-gated\tflipped by\tpassed\n"
+           "humaneval-m1.jsonl\tT1\t0\trejected\taccepted\tHC-1 abc\tP\n"
+           "prompted-m2.jsonl\tT3\tescape\terror\trejected\tHC-2 def\t-\n"
+           "humaneval-m1.jsonl\tT2\t2\taccepted\trejected\tHC-2 def\tF\n"
+           "humaneval-m2.jsonl\tT4\t1\trejected\taccepted\tHC-1 abc\tF\n")
+
+    def write(self, d):
+        path = os.path.join(d, t.REGATE)
+        with open(path, "w") as f:
+            f.write(self.TSV)
+        return path
+
+    def test_one_row_per_changed_verdict_then_counts_by_direction(self):
+        # T3 precedes T2, so a tie in count must fall back to the direction's name.
+        with tempfile.TemporaryDirectory() as d:
+            text = t.regate_table(t.load_regate(self.write(d)))
+        self.assertIn("| prompted-m2.jsonl | T3 | escape | error | rejected | HC-2 def | - |", text)
+        self.assertIn("| humaneval-m1.jsonl | T2 | 2 | accepted | rejected | HC-2 def | F |", text)
+        self.assertIn("4 verdicts differ: rejected -> accepted 2, accepted -> rejected 1,"
+                      " error -> rejected 1.", text)
+
+    def test_main_renders_the_regate_section_only_when_the_list_exists(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "humaneval-m1.jsonl"), "w") as f:
+                f.write("\n".join(json.dumps(r) for r in MODELS["m1"]) + "\n")
+            out = os.path.join(d, "out.md")
+            t.main(["--results", d, "--out", out])
+            with open(out) as f:
+                self.assertNotIn("## Re-gated at the current checker", f.read())
+            self.write(d)
+            t.main(["--results", d, "--out", out])
+            with open(out) as f:
+                text = f.read()
+        self.assertIn("## Re-gated at the current checker\n", text)
+        self.assertIn("run-time verdicts", text)
+
+
 class TestMain(unittest.TestCase):
     def test_out_is_required(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

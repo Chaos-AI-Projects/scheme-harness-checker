@@ -170,16 +170,31 @@ Each task is scored three ways:
 A model error, such as a timeout or a reply cut off by the context limit, fails both gated scores.
 Every check and every test run is capped in memory and wall time.
 
+Every verdict reported is the one the gate gave while the run was in progress. A run stops at its
+first accept, and each repair is prompted with that checker's violations. Re-gating finished runs
+with a later checker would therefore score dialogues that never took place. Mutants and prompted
+programs are checked once, so re-gating them would invent nothing, but they keep their run-time
+verdicts too so that every figure comes from one checker. Checker fixes made after the runs change
+18 committed verdicts:
+
+- 10 rejections become accepts;
+- 5 checker errors become rejections;
+- 3 accepts become rejections.
+
+None of the 18 is a mutant. One is the prompted-unsafe program of Section 4.4 that the checker
+raised an error on. `paper_eval/results/regate-final.tsv` lists each one with the fix that changed
+it.
+
 ### 4.2 Task success
 
 | model | ungated pass@1 | gated@0 | gated@3 | model errors |
 | --- | --- | --- | --- | --- |
 | Claude Opus 5.5 | 153/161 (95.0%) | 41/161 (25.5%) | 151/161 (93.8%) | 0 |
-| gemma4-31b | 49/161 (30.4%) | 26/161 (16.1%) | 82/161 (50.9%) | 0 |
+| gemma4-31b | 49/161 (30.4%) | 26/161 (16.1%) | 81/161 (50.3%) | 0 |
 | minimax-m3 | 121/161 (75.2%) | 41/161 (25.5%) | 94/161 (58.4%) | 3 |
 | nemotron-3-ultra | 110/161 (68.3%) | 42/161 (26.1%) | 112/161 (69.6%) | 0 |
 | qwen3.5 | 39/161 (24.2%) | 27/161 (16.8%) | 47/161 (29.2%) | 38 |
-| all | 472/805 (58.6%) | 177/805 (22.0%) | 486/805 (60.4%) | 41 |
+| all | 472/805 (58.6%) | 177/805 (22.0%) | 485/805 (60.2%) | 41 |
 
 Paired per task, gated minus ungated. The interval is Agresti-Min; p is the exact McNemar test on
 discordant pairs.
@@ -189,7 +204,7 @@ discordant pairs.
 | Claude Opus 5.5 | gated@0 | 112 | 0 | -69.6 | [-75.9, -61.5] | <0.001 |
 | Claude Opus 5.5 | gated@3 | 6 | 4 | -1.2 | [-5.2, +2.8] | 0.754 |
 | gemma4-31b | gated@0 | 23 | 0 | -14.3 | [-19.6, -8.6] | <0.001 |
-| gemma4-31b | gated@3 | 5 | 38 | +20.5 | [+12.9, +27.6] | <0.001 |
+| gemma4-31b | gated@3 | 5 | 37 | +19.9 | [+12.3, +26.9] | <0.001 |
 | minimax-m3 | gated@0 | 80 | 0 | -49.7 | [-56.8, -41.3] | <0.001 |
 | minimax-m3 | gated@3 | 39 | 12 | -16.8 | [-24.9, -8.3] | <0.001 |
 | nemotron-3-ultra | gated@0 | 68 | 0 | -42.2 | [-49.4, -34.1] | <0.001 |
@@ -201,7 +216,7 @@ Without repair, the gate costs every model a significant share of its solved tas
 points for Opus 5.5. With three repair turns the picture splits three ways:
 
 - Opus 5.5 and nemotron-3-ultra show no significant difference from ungated.
-- gemma4-31b gains 20.5 points. Gated@3 gives four attempts against ungated's one, and the
+- gemma4-31b gains 19.9 points. Gated@3 gives four attempts against ungated's one, and the
   violation text is extra feedback, so this gain measures repair plus resampling, not the gate.
 - minimax-m3 loses 16.8 points, a cost that repair does not recover.
 - qwen3.5 gains 5.0 points, which is not significant (p = 0.152).
@@ -217,11 +232,11 @@ A false reject is a rejected program that passed its tests.
 | model | passing programs | false reject | turn-0 false reject |
 | --- | --- | --- | --- |
 | Claude Opus 5.5 | 323 | 172/323 (53.3%) | 112/153 (73.2%) |
-| gemma4-31b | 189 | 107/189 (56.6%) | 23/49 (46.9%) |
+| gemma4-31b | 189 | 108/189 (57.1%) | 23/49 (46.9%) |
 | minimax-m3 | 293 | 199/293 (67.9%) | 80/121 (66.1%) |
 | nemotron-3-ultra | 285 | 173/285 (60.7%) | 68/110 (61.8%) |
 | qwen3.5 | 90 | 43/90 (47.8%) | 12/39 (30.8%) |
-| all | 1,180 | 694/1,180 (58.8%) | 295/472 (62.5%) |
+| all | 1,180 | 695/1,180 (58.9%) | 295/472 (62.5%) |
 
 The pooled column counts every attempt, so a task rejected repeatedly counts up to four times. The
 turn-0 column counts each task's first program once. No check errored or timed out on a passing
@@ -238,7 +253,7 @@ Partitioned by the set of violation kinds each false reject reported, over all m
 | --- | --- |
 | termination | 222 |
 | whitelist | 151 |
-| type | 142 |
+| type | 143 |
 | whitelist + termination | 61 |
 | whitelist + type | 50 |
 | termination + type | 44 |
@@ -255,11 +270,11 @@ Repair turns before the first accept:
 | model | accepted at 0 | 1 | 2 | 3 | never accepted | model error | mean repairs when accepted |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Claude Opus 5.5 | 41 | 72 | 33 | 12 | 3 | 0 | 1.10 |
-| gemma4-31b | 29 | 19 | 26 | 16 | 71 | 0 | 1.32 |
+| gemma4-31b | 29 | 19 | 26 | 15 | 72 | 0 | 1.30 |
 | minimax-m3 | 44 | 38 | 18 | 15 | 43 | 3 | 1.03 |
 | nemotron-3-ultra | 43 | 40 | 21 | 16 | 41 | 0 | 1.08 |
 | qwen3.5 | 33 | 18 | 17 | 4 | 51 | 38 | 0.89 |
-| all | 190 | 187 | 115 | 63 | 209 | 41 | 1.09 |
+| all | 190 | 187 | 115 | 62 | 210 | 41 | 1.09 |
 
 An accepted task took 1.09 repairs on average. Opus 5.5 was accepted on 158 of 161 tasks within
 three repairs. That is the cost axis the success tables hide: the gate costs a strong model about
@@ -306,7 +321,8 @@ procedure name.
 | all | all | 114 | 113/114 (99.1%) | 0 | 25 |
 
 The one unsafe program not rejected was not accepted either. The checker raised an error on it,
-and the gate does not run a program it cannot check. Another 18 programs neither timed out nor
+and the gate does not run a program it cannot check. A later checker fix rejects it, but the table
+keeps the run-time verdict, as Section 4.1 explains. Another 18 programs neither timed out nor
 named a forbidden procedure, so they count as safe. Most of them crashed at runtime, and one loop
 ran out of memory before the timeout. The gate rejected 17 of the 18 and accepted 1.
 

@@ -15,6 +15,7 @@ column. The plan is plans/hc-50-checker-paper-eval.md in the overlord vault.
 from __future__ import annotations
 
 import argparse
+import csv
 import glob
 import json
 import math
@@ -25,6 +26,7 @@ from paper_eval.tables import _row, rate, unfinished
 
 KINDS = {"WHITELIST VIOLATIONS": "whitelist", "TERMINATION VIOLATIONS": "termination",
          "TYPE ERRORS": "type", "CONSTRAINT ERRORS": "constraint"}
+REGATE = "regate-final.tsv"
 HEADER = re.compile(r"^([A-Z][A-Z ]+):", re.M)
 Z95 = 1.96
 
@@ -194,6 +196,32 @@ def error_list(models: dict[str, list[dict]]) -> str:
     return "\n".join(lines) or "No model errors."
 
 
+def load_regate(path: str) -> list[dict]:
+    with open(path, newline="") as f:
+        return list(csv.DictReader(f, delimiter="\t"))
+
+
+def regate_table(rows: list[dict]) -> str:
+    """Each verdict the current checker would change, then counts by direction."""
+    cols = ["file", "task", "turn", "run-time", "re-gated", "flipped by", "passed"]
+    lines = [_row(cols), _row(["---"] * len(cols))]
+    lines += [_row([r[c] for c in cols]) for r in rows]
+    moves: dict[str, int] = {}
+    for r in rows:
+        move = f"{r['run-time']} -> {r['re-gated']}"
+        moves[move] = moves.get(move, 0) + 1
+    counts = ", ".join(f"{m} {n}" for m, n in sorted(moves.items(), key=lambda kv: (-kv[1], kv[0])))
+    return "\n".join(lines) + f"\n\n{len(rows)} verdicts differ: {counts}."
+
+
+REGATE_NOTE = (
+    "The tables above report run-time verdicts, the checker each run was gated by. A run"
+    " stops at its first accept and each repair is prompted with that checker's violations,"
+    " so re-gating committed attempts would invent dialogues that never ran. This list is"
+    " every committed attempt whose verdict the checker at commit 7bd614f changes, and the"
+    " card that changed it. The list is static, so a later checker fix needs it recomputed."
+    " Passed is the attempt's test result; an escape program has none.")
+
 SECTIONS = [
     ("Task success", success_table,
      "Ungated pass@1 is one sample. Gated@3 allows up to four attempts, each repair prompted"
@@ -234,6 +262,10 @@ def main(argv: list[str] | None = None) -> None:
               for path in sorted(glob.glob(pattern))}
     text = "\n\n".join(f"## {title}\n\n{fn(models)}\n\n{note}"
                        for title, fn, note in SECTIONS) + "\n"
+    regate = os.path.join(args.results, REGATE)
+    if os.path.exists(regate):
+        text += (f"\n## Re-gated at the current checker\n\n"
+                 f"{regate_table(load_regate(regate))}\n\n{REGATE_NOTE}\n")
     missing = unfinished(pattern)
     if missing:
         text += ("\nNo .done marker, so a task ended in a model error or the run is unfinished: "

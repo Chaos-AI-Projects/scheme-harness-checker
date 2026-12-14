@@ -22,7 +22,8 @@
         (harness-checker termination)
         (harness-checker schema-registry)
         (harness-checker type-env-builder)
-        (harness-checker syntax-check))
+        (harness-checker syntax-check)
+        (only (chezscheme) print-graph parameterize))
 
 ;; Flags that consume the next argument as their value
 (define flags-with-value '("--termination-depth" "--tool-schemas"))
@@ -265,7 +266,9 @@
        (display "  - ")
        (display (malformed-form-message e))
        (display ": ")
-       (write (malformed-form-form e))
+       ;; A cyclic form prints as #0=(f . #0#) rather than forever (HC-80).
+       (parameterize ((print-graph #t))
+         (write (malformed-form-form e)))
        (newline))
      errors)
     (display (length errors))

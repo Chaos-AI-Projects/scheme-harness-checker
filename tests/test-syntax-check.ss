@@ -94,6 +94,37 @@
 (assert-malformed "set! on and" "(set! and 1)" '(set! and 1))
 (assert-malformed "set! on or" "(set! or 1)" '(set! or 1))
 
+;; HC-80: the reader accepts datum labels, so #0=(f . #0#) is a cyclic
+;; list. expand ran out of memory on it. Compared by message, because
+;; writing a cyclic form on failure would not terminate either.
+(define (malformed-messages source)
+  (guard (e (#t (list 'raised (condition-message e))))
+    (map malformed-form-message (check-syntax (read-all source)))))
+
+(define (assert-cyclic test-name source)
+  (assert-equal test-name '("cyclic datum") (malformed-messages source)))
+
+(display "Test group: cyclic data") (newline)
+
+(assert-cyclic "cyclic top-level call" "#0=(f . #0#)")
+(assert-cyclic "cyclic car" "#0=(#0#)")
+(assert-cyclic "cyclic list inside a definition" "(define (g) #0=(h . #0#))")
+(assert-cyclic "cyclic quoted literal" "(f '#0=(1 . #0#))")
+(assert-cyclic "cyclic vector" "(define v '#0=#(1 #0#))")
+(assert-cyclic "cyclic box" "(define b '#0=#&#0#)")
+(assert-cyclic "cyclic form inside a library body"
+               "(library (m) (export) (import (rnrs)) #0=(f . #0#))")
+(assert-cyclic "cyclic library form" "#0=(library (m) (export) (import (rnrs)) . #0#)")
+(assert-equal "one report per cyclic form, others still checked"
+              '("cyclic datum" "invalid syntax")
+              (malformed-messages "(define x 1) #0=(f . #0#) (if)"))
+(let ((errors (check-syntax (read-all "#0=(f . #0#)"))))
+  (assert-equal "the report keeps the form itself" #t
+                (let ((form (malformed-form-form (car errors))))
+                  (and (pair? form) (eq? (car form) 'f) (eq? (cdr form) form)))))
+(assert-well-formed "shared structure that is not cyclic" "(list '#0=(a b) '#0# '#1=#(1) '#1#)")
+(assert-well-formed "a label on an atom" "(list '#0=x '#0#)")
+
 (display "Test group: program macros do not run") (newline)
 
 ;; define-syntax and let-syntax are not in the expansion environment, so

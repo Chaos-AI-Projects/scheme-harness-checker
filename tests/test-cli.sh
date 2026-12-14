@@ -64,6 +64,11 @@ run tests/cli/define-without-name.ss
 check "(define) is rejected, not a hang" "$([ $rc = 1 ]; echo $?)"
 check "(define) is reported" "$(has 'SYNTAX VIOLATIONS:')"
 
+# HC-80: expand ran out of memory walking a cyclic datum.
+run tests/cli/cyclic-datum.ss
+check "cyclic datum is rejected, not a crash" "$([ $rc = 1 ]; echo $?)"
+check "cyclic datum is reported" "$(has 'cyclic datum: #0=(f . #0#)')"
+
 for f in parameter top-level library; do
   run tests/cli/rebound-let-$f.ss
   check "let rebound ($f) then called is rejected, not a crash" "$([ $rc = 1 ]; echo $?)"

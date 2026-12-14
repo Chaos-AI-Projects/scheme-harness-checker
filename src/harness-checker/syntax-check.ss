@@ -41,6 +41,28 @@
          (pair? (cadddr form)) (eq? (car (cadddr form)) 'import)
          (cddddr form)))
 
+  ;; Does x reach itself through a pair, vector or box? The reader's datum
+  ;; labels build such data, as in #0=(f . #0#), and no pass terminates on
+  ;; it: expand ran out of memory (HC-80). Shared structure that is not
+  ;; cyclic, as in (list '#0=(a) '#0#), is fine.
+  (define (cyclic? x)
+    (let ((on-path (make-eq-hashtable))
+          (done (make-eq-hashtable)))
+      (let walk ((x x))
+        (cond
+         ((not (or (pair? x) (vector? x) (box? x))) #f)
+         ((hashtable-contains? done x) #f)
+         ((hashtable-contains? on-path x) #t)
+         (else
+          (hashtable-set! on-path x #t)
+          (let ((found (cond
+                        ((pair? x) (or (walk (car x)) (walk (cdr x))))
+                        ((vector? x) (exists walk (vector->list x)))
+                        (else (walk (unbox x))))))
+            (hashtable-delete! on-path x)
+            (hashtable-set! done x #t)
+            found))))))
+
   ;; One malformed-form per top-level form the expander rejects, in order.
   ;; library is not a core form, so a library's body forms are checked as
   ;; top-level forms rather than expanded as the arguments of a call.
@@ -52,6 +74,8 @@
             (let ((form (car remaining)))
               (loop (cdr remaining)
                     (cond
+                     ((cyclic? form)
+                      (cons (make-malformed-form "cyclic datum" form) errors))
                      ((library-body form)
                       => (lambda (body)
                            (append (reverse (check-syntax body)) errors)))

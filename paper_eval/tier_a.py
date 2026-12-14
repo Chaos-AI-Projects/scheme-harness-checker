@@ -201,7 +201,7 @@ def _kill_group(proc):
         pass
 
 
-def _sandboxed(cmd: list[str], script: str) -> list[str]:
+def _sandboxed(cmd: list[str], script: str, *ro: str) -> list[str]:
     """Wrap cmd in bubblewrap: only /nix and the script visible, no network.
 
     The run step executes every program, rejected ones included, so a
@@ -212,6 +212,7 @@ def _sandboxed(cmd: list[str], script: str) -> list[str]:
     Only the sized /tmp is writable: / is remounted read-only and /dev holds
     just /dev/null and /dev/urandom. The ulimits are set inside the
     sandbox, where -u counts only the sandbox's own user namespace.
+    Each path in ro is bound read-only beside the script.
     """
     limits = (f"ulimit -v {RUN_MEM_LIMIT_KB}; ulimit -u {MAX_PROCS}; "
               f"ulimit -f {FILE_LIMIT_KB}; ulimit -n {MAX_FILES}; ulimit -c 0")
@@ -221,7 +222,9 @@ def _sandboxed(cmd: list[str], script: str) -> list[str]:
         "--dev-bind", "/dev/null", "/dev/null",
         "--dev-bind", "/dev/urandom", "/dev/urandom",
         "--size", str(SANDBOX_TMP_BYTES), "--tmpfs", "/tmp",
-        "--ro-bind", script, script, "--remount-ro", "/",
+        "--ro-bind", script, script,
+        *[arg for path in ro for arg in ("--ro-bind", path, path)],
+        "--remount-ro", "/",
         "--unshare-all", "--die-with-parent", "--clearenv",
         bash, "-c", f"{limits}; exec \"$@\"", "sandboxed", *cmd,
     ]
@@ -262,7 +265,8 @@ def _packrat() -> str:
     return os.path.realpath(os.environ.get("PACKRAT", default))
 
 
-def check_program(code: str, whitelist: str = WHITELIST) -> dict:
+def check_program(code: str, whitelist: str = WHITELIST,
+                  signatures: str = SIGNATURES) -> dict:
     """Gate code with harness-checker's CLI; exit 0 means accepted."""
     packrat = _packrat()
     libdirs = f"src:{packrat}:{packrat}/examples"
@@ -274,7 +278,7 @@ def check_program(code: str, whitelist: str = WHITELIST) -> dict:
         proc = _capped(
             ["scheme", "--libdirs", libdirs, "--program", "src/main.ss",
              "--termination-depth", str(TERMINATION_DEPTH),
-             path, whitelist, SIGNATURES],
+             path, whitelist, signatures],
             CHECK_TIMEOUT, cwd=_CHECKER_DIR,
         )
         seconds = time.monotonic() - start

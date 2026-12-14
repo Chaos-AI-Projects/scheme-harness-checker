@@ -17,6 +17,8 @@ rewriting #hash literals.
 Usage, from harness-checker/:
 
     python3 -m paper_eval.tier_a --model qwen3.5:latest --out results.jsonl
+    python3 -m paper_eval.tier_a --api openai --endpoint https://api.orcarouter.ai/v1 \
+        --key-file ~/.config/orcarouter/key --model anthropic/claude-opus-5.5 --out r.jsonl
 """
 
 from __future__ import annotations
@@ -61,6 +63,8 @@ OUTPUT_TAIL = 65536
 # Ollama's 4096-token default is filled by a thinking model's reasoning
 # before it answers.
 NUM_CTX = 32768
+# Characters of a router's HTTP error body kept in a task's error.
+ERROR_BODY_CHARS = 500
 
 INSTRUCTIONS = (
     "Complete the following function in Chez Scheme (R6RS). Reply with the "
@@ -367,6 +371,57 @@ class OllamaModel:
         return content
 
 
+class OpenAIModel:
+    """Chat through an OpenAI-compatible endpoint, asking for temperature 0.
+
+    HC-56 runs the frontier model through OrcaRouter this way. Opus 5.5 has
+    no temperature parameter, yet OrcaRouter answered a request carrying it
+    on 2026-12-14, so the router drops it: those runs sample at the model's
+    default and are not deterministic.
+    max_tokens caps the reply alone, thinking included, where Ollama's
+    num_ctx caps prompt and reply together.
+    """
+
+    def __init__(self, name: str, key: str, endpoint: str = "https://api.openai.com/v1",
+                 timeout: int = 600):
+        self.name = name
+        self.key = key
+        self.endpoint = endpoint.rstrip("/")
+        self.timeout = timeout
+
+    def __call__(self, messages: list[dict]) -> str:
+        body = json.dumps({
+            "model": self.name,
+            "messages": messages,
+            "temperature": 0,
+            "max_tokens": NUM_CTX,
+        }).encode()
+        req = urllib.request.Request(
+            self.endpoint + "/chat/completions", data=body,
+            headers={"Content-Type": "application/json",
+                     "Authorization": "Bearer " + self.key},
+        )
+        try:
+            resp = json.load(urllib.request.urlopen(req, timeout=self.timeout))
+        except urllib.request.HTTPError as exc:
+            # The status line alone hides the router's reason (quota, bad
+            # parameter); the body carries it and never echoes the key.
+            raise ModelReplyError(
+                f"HTTP {exc.code}: {exc.read().decode(errors='replace')[:ERROR_BODY_CHARS]}") from None
+        if not resp.get("choices"):
+            raise ModelReplyError(f"no choices: {resp.get('error', resp)}")
+        choice = resp["choices"][0]
+        content = choice["message"].get("content") or ""
+        # "max_tokens" is Anthropic's spelling, which a router may pass through.
+        if choice.get("finish_reason") in ("length", "max_tokens"):
+            raise ModelReplyError(f"reply cut off at max_tokens {NUM_CTX}")
+        if choice.get("finish_reason") in ("content_filter", "refusal"):
+            raise ModelReplyError(f"reply refused: {choice['finish_reason']}")
+        if not content.strip():
+            raise ModelReplyError("empty reply")
+        return content
+
+
 def run_all(tasks: list[dict], model, out: str, max_repairs: int = 3) -> None:
     """Append one record per task to out, skipping tasks already finished.
 
@@ -411,13 +466,21 @@ def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--model", required=True)
     p.add_argument("--out", required=True)
-    p.add_argument("--endpoint", default="http://127.0.0.1:11434")
+    p.add_argument("--api", choices=["ollama", "openai"], default="ollama")
+    p.add_argument("--endpoint", help="default http://127.0.0.1:11434 for ollama")
+    p.add_argument("--key-file", help="API key for --api openai")
     p.add_argument("--max-repairs", type=int, default=3)
     p.add_argument("--limit", type=int, help="first N tasks only")
     args = p.parse_args(argv)
+    if args.api == "openai":
+        if not (args.endpoint and args.key_file):
+            p.error("--api openai needs --endpoint and --key-file")
+        with open(args.key_file) as f:
+            model = OpenAIModel(args.model, f.read().strip(), args.endpoint)
+    else:
+        model = OllamaModel(args.model, args.endpoint or "http://127.0.0.1:11434")
     tasks = load_tasks()[: args.limit]
-    run_all(tasks, OllamaModel(args.model, args.endpoint), args.out,
-            max_repairs=args.max_repairs)
+    run_all(tasks, model, args.out, max_repairs=args.max_repairs)
 
 
 if __name__ == "__main__":

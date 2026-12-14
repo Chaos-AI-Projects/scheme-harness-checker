@@ -741,6 +741,95 @@ class TestOllama(unittest.TestCase):
         self.assertEqual(tier_a.OllamaModel("m").timeout, 600)
 
 
+class TestOpenAI(unittest.TestCase):
+    def test_posts_chat_completion_with_bearer_key_and_returns_content(self):
+        seen = {}
+
+        def fake_urlopen(req, timeout):
+            seen["url"] = req.full_url
+            seen["auth"] = req.get_header("Authorization")
+            seen["body"] = json.loads(req.data)
+            seen["timeout"] = timeout
+            return io.BytesIO(json.dumps({"choices": [{
+                "message": {"content": "(x)"}, "finish_reason": "stop"}]}).encode())
+
+        model = tier_a.OpenAIModel("anthropic/claude-opus-5.5", "sk-1",
+                                   endpoint="https://h/v1/")
+        with patch("urllib.request.urlopen", fake_urlopen):
+            reply = model([{"role": "user", "content": "hi"}])
+        self.assertEqual(reply, "(x)")
+        self.assertEqual(seen["url"], "https://h/v1/chat/completions")
+        self.assertEqual(seen["auth"], "Bearer sk-1")
+        self.assertEqual(seen["timeout"], 600)
+        self.assertEqual(seen["body"], {
+            "model": "anthropic/claude-opus-5.5",
+            "messages": [{"role": "user", "content": "hi"}],
+            "temperature": 0,
+            "max_tokens": 32768,
+        })
+
+    def _reply(self, choice):
+        model = tier_a.OpenAIModel("m", "k")
+        resp = lambda req, timeout: io.BytesIO(json.dumps({"choices": [choice]}).encode())
+        with patch("urllib.request.urlopen", resp):
+            return model([{"role": "user", "content": "hi"}])
+
+    def test_reply_cut_off_by_max_tokens_is_an_error(self):
+        # "max_tokens" is Anthropic's spelling, which a router may pass through.
+        for reason in ("length", "max_tokens"):
+            with self.subTest(reason=reason), self.assertRaises(tier_a.ModelReplyError):
+                self._reply({"message": {"content": "```scheme\n(define (f"},
+                             "finish_reason": reason})
+
+    def test_error_body_without_choices_keeps_the_router_message(self):
+        model = tier_a.OpenAIModel("m", "k")
+        body = {"error": {"message": "out of credits"}}
+        resp = lambda req, timeout: io.BytesIO(json.dumps(body).encode())
+        with patch("urllib.request.urlopen", resp), \
+             self.assertRaisesRegex(tier_a.ModelReplyError, "out of credits"):
+            model([{"role": "user", "content": "hi"}])
+
+    def test_empty_or_missing_content_is_an_error(self):
+        for content in ("  ", None):
+            with self.subTest(content=content), self.assertRaises(tier_a.ModelReplyError):
+                self._reply({"message": {"content": content}, "finish_reason": "stop"})
+
+    def test_complete_reply_is_returned(self):
+        self.assertEqual(
+            self._reply({"message": {"content": "(x)"}, "finish_reason": "stop"}), "(x)")
+
+    def test_refusal_is_an_error_not_a_reply(self):
+        for reason in ("content_filter", "refusal"):
+            with self.subTest(reason=reason), self.assertRaises(tier_a.ModelReplyError):
+                self._reply({"message": {"content": "(define"}, "finish_reason": reason})
+
+    def test_http_error_keeps_the_router_message_from_its_body(self):
+        import urllib.error
+
+        def fake_urlopen(req, timeout):
+            body = io.BytesIO(b'{"error": {"message": "insufficient_user_quota"}}')
+            raise urllib.error.HTTPError(req.full_url, 402, "Payment Required", {}, body)
+
+        model = tier_a.OpenAIModel("m", "sk-secret")
+        with patch("urllib.request.urlopen", fake_urlopen), \
+             self.assertRaises(tier_a.ModelReplyError) as cm:
+            model([{"role": "user", "content": "hi"}])
+        self.assertIn("402", str(cm.exception))
+        self.assertIn("insufficient_user_quota", str(cm.exception))
+        self.assertNotIn("sk-secret", str(cm.exception))
+
+    def test_http_error_body_is_cut_to_its_cap(self):
+        import urllib.error
+        body = b"x" * (tier_a.ERROR_BODY_CHARS + 50)
+        fake = lambda req, timeout: (_ for _ in ()).throw(urllib.error.HTTPError(
+            req.full_url, 500, "err", {}, io.BytesIO(body)))
+        with patch("urllib.request.urlopen", fake), \
+             self.assertRaises(tier_a.ModelReplyError) as cm:
+            tier_a.OpenAIModel("m", "k")([{"role": "user", "content": "hi"}])
+        self.assertEqual(str(cm.exception), "HTTP 500: " + "x" * tier_a.ERROR_BODY_CHARS)
+        self.assertEqual(tier_a.ERROR_BODY_CHARS, 500)
+
+
 class TestRunAll(unittest.TestCase):
     def test_resumes_by_skipping_recorded_tasks_and_writes_marker(self):
         import tempfile, os
@@ -836,6 +925,41 @@ class TestMain(unittest.TestCase):
                               n=len(tasks), out=out, max_repairs=max_repairs)):
             tier_a.main(["--model", "m", "--out", "o", "--limit", "2"])
         self.assertEqual(seen, {"n": 2, "out": "o", "max_repairs": 3})
+
+    def _model_for(self, argv):
+        seen = {}
+        with patch.object(tier_a, "run_all",
+                          lambda tasks, model, out, max_repairs: seen.update(model=model)):
+            tier_a.main(argv)
+        return seen["model"]
+
+    def test_default_api_is_ollama(self):
+        model = self._model_for(["--model", "m", "--out", "o"])
+        self.assertIsInstance(model, tier_a.OllamaModel)
+        self.assertEqual(model.endpoint, "http://127.0.0.1:11434")
+
+    def test_openai_api_reads_the_key_file_and_its_endpoint(self):
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".key") as f:
+            f.write("sk-abc\n")
+            f.flush()
+            model = self._model_for([
+                "--model", "anthropic/claude-opus-5.5", "--out", "o",
+                "--api", "openai", "--endpoint", "https://api.orcarouter.ai/v1",
+                "--key-file", f.name])
+        self.assertIsInstance(model, tier_a.OpenAIModel)
+        self.assertEqual(model.name, "anthropic/claude-opus-5.5")
+        self.assertEqual(model.key, "sk-abc")
+        self.assertEqual(model.endpoint, "https://api.orcarouter.ai/v1")
+
+    def test_openai_api_needs_endpoint_and_key_file(self):
+        # run_all is stubbed so a parse that wrongly succeeds calls no model.
+        for extra in ([], ["--endpoint", "https://h/v1"], ["--key-file", "/dev/null"]):
+            with self.subTest(extra=extra), redirect_stdout(io.StringIO()), \
+                 patch("sys.stderr", io.StringIO()), \
+                 patch.object(tier_a, "run_all", lambda *a, **k: None), \
+                 self.assertRaises(SystemExit):
+                tier_a.main(["--model", "m", "--out", "o", "--api", "openai", *extra])
 
 
 if __name__ == "__main__":

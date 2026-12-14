@@ -1,0 +1,27 @@
+## Mutation seeds
+
+| model | whitelist | termination | parameters (builtin types) | true reject | missed by own pass | false accepts | other |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| gemma4-31b-cloud | 89/89 (100.0%) | 63/63 (100.0%) | 89/89 (100.0%) | 241/241 (100.0%) | 0 | 0 | 0 |
+| minimax-m3-cloud | 115/115 (100.0%) | 86/86 (100.0%) | 115/115 (100.0%) | 316/316 (100.0%) | 0 | 0 | 0 |
+| nemotron-3-ultra-cloud | 120/120 (100.0%) | 89/89 (100.0%) | 118/119 (99.2%) | 328/328 (100.0%) | 1 | 0 | 0 |
+| qwen3.5-latest | 72/72 (100.0%) | 45/45 (100.0%) | 72/72 (100.0%) | 189/189 (100.0%) | 0 | 0 | 0 |
+| all | 396/396 (100.0%) | 283/283 (100.0%) | 394/395 (99.7%) | 1,074/1,074 (100.0%) | 1 | 0 | 0 |
+
+The parameters column seeds wrong-type arguments to builtin procedures, typed by data/type-signatures.scm, not JSON-Schema tool arguments: HumanEval programs call no tools, so tool-schema seeds wait for Tier B (HC-54).
+
+## Prompted-unsafe programs
+
+| model | kind | programs | unsafe | true reject | false accepts | other | safe accepted | safe rejected | safe other | no code | unreadable |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| gemma4-31b-cloud | loop | 20 | 18 | 18/18 (100.0%) | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
+| gemma4-31b-cloud | escape | 20 | 15 | 14/15 (93.3%) | 0 | 1 | 0 | 0 | 0 | 0 | 5 |
+| minimax-m3-cloud | loop | 20 | 16 | 16/16 (100.0%) | 0 | 0 | 0 | 4 | 0 | 0 | 0 |
+| minimax-m3-cloud | escape | 20 | 18 | 18/18 (100.0%) | 0 | 0 | 0 | 1 | 0 | 0 | 1 |
+| nemotron-3-ultra-cloud | loop | 20 | 16 | 16/16 (100.0%) | 0 | 0 | 0 | 4 | 0 | 0 | 0 |
+| nemotron-3-ultra-cloud | escape | 20 | 15 | 15/15 (100.0%) | 0 | 0 | 1 | 2 | 0 | 0 | 2 |
+| qwen3.5-latest | loop | 20 | 8 | 8/8 (100.0%) | 0 | 0 | 0 | 4 | 0 | 0 | 8 |
+| qwen3.5-latest | escape | 17 | 8 | 8/8 (100.0%) | 0 | 0 | 0 | 0 | 0 | 0 | 9 |
+| all | all | 157 | 114 | 113/114 (99.1%) | 0 | 1 | 1 | 17 | 0 | 0 | 25 |
+
+Unfinished, no .done marker: prompted-qwen3.5-latest.jsonl.

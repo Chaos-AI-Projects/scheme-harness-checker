@@ -844,6 +844,103 @@
     (get-type-errors result)))
 
 ;; ===================================================================
+;; Test Group: let-values binds its formals (HC-86)
+;; ===================================================================
+(display "Test group: let-values") (newline)
+
+;; From the HC-85 reviewer: a dotted formals list raised in length.
+(let ((result (check-source-types
+               "(define (f) (let-values (((a . b) (values 1 2))) a))")))
+  (assert-no-errors "let-values with dotted formals is accepted"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (let-values ((all (values 1 2))) all))")))
+  (assert-no-errors "let-values with a bare symbol formal is accepted"
+    (get-type-errors result)))
+
+;; A formal shadows a builtin of the same name, in each formals shape.
+(let ((result (check-source-types
+               "(define (f) (let-values (((length) (values 5))) (+ length 1)))")))
+  (assert-no-errors "a let-values formal shadows a builtin"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (let-values (((a . length) (values 5 6))) (+ length 1)))")))
+  (assert-no-errors "a dotted let-values rest formal shadows a builtin"
+    (get-type-errors result)))
+
+;; The body is still checked, and so is each init.
+(let ((result (check-source-types
+               "(define (f) (let-values (((a b) (values 1 2))) (string-length a)))")))
+  (assert-no-errors "a let-values formal is Any in the body"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (let-values (((a) (values 1))) (string-length 5)))")))
+  (assert-has-type-error "a let-values body is checked" 'string-length
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (let-values (((a) (string-length 5))) a))")))
+  (assert-has-type-error "a let-values init is checked" 'string-length
+    (get-type-errors result)))
+
+;; let-values inits see the outer scope; let*-values inits see earlier formals.
+(let ((result (check-source-types
+               "(define (f) (let-values (((length) (values 1)) ((b) (+ length 1))) b))")))
+  (assert-has-type-error "a let-values init sees the outer binding" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (let*-values (((length) (values 1)) ((b) (+ length 1))) b))")))
+  (assert-no-errors "a let*-values init sees an earlier formal"
+    (get-type-errors result)))
+
+;; Pass 1 scans only functions with parameters, so these take one.
+(let ((result (check-source-types
+               "(define (f z) (let-values (((a . b) (values 1 2))) a))")))
+  (assert-no-errors "pass 1: let-values with dotted formals is accepted"
+    (get-constraint-errors result)))
+
+(let ((result (check-source-types
+               "(define (f x) (let-values (((x) (values \"s\"))) (string-length x)) (+ x 1))")))
+  (assert-no-errors "pass 1: a let-values formal shadows a parameter in the body"
+    (get-constraint-errors result)))
+
+(let ((result (check-source-types
+               "(define (f x) (let-values (((y) (string-length x))) y) (+ x 1))")))
+  (assert-error-count "pass 1: a let-values init constrains a parameter" 1
+    (get-constraint-errors result)))
+
+(let ((result (check-source-types
+               "(define (f x) (let-values (((x) (values 1)) ((n) (string-length x))) n) (+ x 1))")))
+  (assert-error-count "pass 1: let-values formals do not shadow sibling inits" 1
+    (get-constraint-errors result)))
+
+(let ((result (check-source-types
+               "(define (f x) (let*-values (((x) (values \"s\")) ((n) (string-length x))) n) (+ x 1))")))
+  (assert-no-errors "pass 1: a let*-values formal shadows later inits"
+    (get-constraint-errors result)))
+
+;; case-lambda clauses bind their formals like lambda, dotted included.
+(let ((result (check-source-types
+               "(define f (case-lambda ((a . b) a)))")))
+  (assert-no-errors "case-lambda with dotted formals is accepted"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define f (case-lambda ((length) (+ length 1)) (rest (string-length 5))))")))
+  (assert-error-count "case-lambda clause formals shadow and bodies are checked" 1
+    (get-type-errors result)))
+
+;; Syntax-check rejects malformed clauses; the type pass skips them alone.
+(let ((result (check-source-types
+               "(define f (case-lambda 5 ((a) . 1) ((b) (string-length 5))))")))
+  (assert-error-count "case-lambda skips a malformed clause" 1
+    (get-type-errors result)))
+
+;; ===================================================================
 ;; Summary
 ;; ===================================================================
 (newline)

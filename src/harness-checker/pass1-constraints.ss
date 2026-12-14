@@ -82,6 +82,13 @@
               (hashtable-set! constraints param
                              (cons (cons type source) existing))))
 
+          ;; Symbols a formals list binds: proper, dotted or a bare symbol.
+          (define (formals-vars formals)
+            (cond
+              ((symbol? formals) (list formals))
+              ((pair? formals) (cons (car formals) (formals-vars (cdr formals))))
+              (else '())))
+
           ;; Walk expression looking for applications of known functions
           ;; where a parameter is used as an argument.
           ;; active-params: the currently visible (unshadowed) parameter set
@@ -153,6 +160,31 @@
                                   (when (pair? unshadowed)
                                     (for-each (lambda (e) (scan e unshadowed)) body))))))
                            (else (for-each (lambda (e) (scan e active-params)) (cdr rest))))))))
+
+                  ;; let-values: formals may be dotted or a bare symbol, and
+                  ;; shadow params in the body. let-values inits see every
+                  ;; param; let*-values inits lose those an earlier formal
+                  ;; binds (HC-86).
+                  ((memq head '(let-values let*-values))
+                   (let ((rest (cdr expr)))
+                     (when (and (pair? rest) (list? (car rest)) (list? (cdr rest)))
+                       (let loop ((bindings (filter pair? (car rest)))
+                                  (init-params active-params)
+                                  (body-params active-params))
+                         (if (null? bindings)
+                             (when (pair? body-params)
+                               (for-each (lambda (e) (scan e body-params)) (cdr rest)))
+                             (let* ((b (car bindings))
+                                    (bound (formals-vars (car b)))
+                                    (unbound (lambda (ps)
+                                               (filter (lambda (p) (not (memq p bound))) ps))))
+                               (when (pair? (cdr b))
+                                 (scan (cadr b) init-params))
+                               (loop (cdr bindings)
+                                     (if (eq? head 'let*-values)
+                                         (unbound init-params)
+                                         init-params)
+                                     (unbound body-params))))))))
 
                   ;; Define: scan value but don't shadow our params
                   ((eq? head 'define)

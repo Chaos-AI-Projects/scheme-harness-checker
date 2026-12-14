@@ -90,6 +90,16 @@
                ((eq? head 'lambda)
                 (infer-lambda expr env))
 
+               ;; Each case-lambda clause binds its formals like a lambda,
+               ;; a dotted list included (HC-86)
+               ((eq? head 'case-lambda)
+                (when (list? (cdr expr))
+                  (for-each (lambda (clause)
+                              (when (and (pair? clause) (list? (cdr clause)))
+                                (infer-lambda (cons 'lambda clause) env)))
+                            (cdr expr)))
+                type:any)
+
                ;; Define
                ((eq? head 'define)
                 (infer-define expr env)
@@ -102,6 +112,9 @@
                ;; Let forms
                ((memq head '(let let* letrec letrec*))
                 (infer-let expr env))
+
+               ((memq head '(let-values let*-values))
+                (infer-let-values expr env))
 
                ;; Begin
                ((eq? head 'begin)
@@ -380,6 +393,33 @@
                                    env))))
                               (new-env bind-env))
                          (infer-let-body body new-env (map car bindings))))))))))
+
+      ;; (let-values ((formals init) ...) body ...). Formals take any lambda
+      ;; shape, a dotted list or a bare symbol included, and bind Any: the
+      ;; checker does not type multiple values (HC-86). let-values inits
+      ;; see the outer env; let*-values inits see the earlier formals.
+      (define (infer-let-values expr env)
+        (let ((rest (cdr expr)))
+          (if (not (and (pair? rest) (list? (car rest)) (list? (cdr rest))))
+              type:any
+              (let loop ((bindings (filter pair? (car rest)))
+                         (init-env env)
+                         (vars '()))
+                (if (null? bindings)
+                    (infer-let-body (cdr rest)
+                                    (append (map (lambda (v) (cons v type:any)) vars)
+                                            env)
+                                    vars)
+                    (let* ((b (car bindings))
+                           (bound (filter symbol? (extract-params (car b)))))
+                      (when (pair? (cdr b))
+                        (infer (cadr b) init-env))
+                      (loop (cdr bindings)
+                            (if (eq? (car expr) 'let*-values)
+                                (append (map (lambda (v) (cons v type:any)) bound)
+                                        init-env)
+                                init-env)
+                            (append bound vars))))))))
 
       ;; A let-bound variable holds every value a set! in the body assigns
       ;; it, not only its init (HC-78). When the body has a set! of a bound

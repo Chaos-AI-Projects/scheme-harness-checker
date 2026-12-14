@@ -101,6 +101,12 @@ for f in bound-letstar-values-param bound-predicate-called; do
   check "$f passes, not a crash" "$([ $rc = 0 ]; echo $?)"
 done
 
+# HC-86: the type passes took a dotted formals list apart as a call.
+for f in let-values-dotted let-values-dotted-param case-lambda-dotted; do
+  run tests/cli/$f.ss
+  check "$f passes, not a crash" "$([ $rc = 0 ]; echo $?)"
+done
+
 # HC-85: the library body's define does not scope over g in the walker, so
 # let*-values reads as unbound and main.ss stops before the CFA runs.
 run tests/cli/rebound-letstar-values-library.ss

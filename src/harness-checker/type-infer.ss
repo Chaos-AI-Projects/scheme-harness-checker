@@ -65,14 +65,13 @@
           ((char? expr) type:char)
           ((null? expr) type:null)
 
-          ;; Symbols: look up in environment, then signatures
+          ;; Symbols: look up in environment, then signatures.
+          ;; A bound name shadows a builtin even when its type is Any.
           ((symbol? expr)
-           (let ((env-type (env-lookup expr env)))
-             (if (type-any? env-type)
-                 ;; Check if it's a known function from signatures
-                 (let ((sig (assq expr signatures)))
-                   (if sig (cdr sig) type:any))
-                 env-type)))
+           (if (assq expr env)
+               (env-lookup expr env)
+               (let ((sig (assq expr signatures)))
+                 (if sig (cdr sig) type:any))))
 
           ;; Pairs (applications and special forms)
           ((pair? expr)
@@ -149,7 +148,7 @@
 
                ;; Do
                ((eq? head 'do)
-                type:any)
+                (infer-do expr env))
 
                ;; Function application
                ((symbol? head)
@@ -366,6 +365,37 @@
                                                  type:void)))
                               (loop (cdr remaining) (cons body-type types))))
                           (loop (cdr remaining) types))))))))
+
+      ;; ---------------------------------------------------------------
+      ;; Do: (do ((var init step) ...) (test result ...) command ...)
+      ;; Inits see the outer env. Steps, test, results and commands see
+      ;; the loop variables, bound to Any because a step may rebind them.
+      ;; ---------------------------------------------------------------
+      (define (infer-do expr env)
+        (let* ((rest (cdr expr))
+               (specs (if (and (pair? rest) (list? (car rest))) (car rest) '()))
+               (specs (filter pair? specs))
+               (loop-env
+                (append (map (lambda (s) (cons (car s) type:any)) specs) env)))
+          (for-each (lambda (s)
+                      (when (pair? (cdr s))
+                        (infer (cadr s) env)
+                        (when (pair? (cddr s))
+                          (infer (caddr s) loop-env))))
+                    specs)
+          (if (and (pair? rest) (pair? (cdr rest)))
+              (let ((clause (cadr rest))
+                    (commands (cddr rest)))
+                (when (list? commands)
+                  (for-each (lambda (c) (infer c loop-env)) commands))
+                (if (pair? clause)
+                    (begin
+                      (infer (car clause) loop-env)
+                      (if (and (pair? (cdr clause)) (list? (cdr clause)))
+                          (infer-body (cdr clause) loop-env)
+                          type:any))
+                    type:any))
+              type:any)))
 
       ;; ---------------------------------------------------------------
       ;; Function application checking

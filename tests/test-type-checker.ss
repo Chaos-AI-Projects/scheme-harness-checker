@@ -507,6 +507,80 @@
     (type-record? u)))
 
 ;; ===================================================================
+;; Test Group: do loops (HC-70)
+;; ===================================================================
+(display "Test group: do loops") (newline)
+
+;; HC-53 parameters mutant, HumanEval_59_largest_prime_factor
+(let ((result (check-source-types
+               "(define (f n) (do ((f 2 (+ \"x\" 1))) ((> f n) n)))")))
+  (assert-has-type-error "do step expression is type-checked" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types "(do ((i (+ \"x\" 1) 0)) (#t 0))")))
+  (assert-has-type-error "do init expression is type-checked" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types "(do ((i 0 (+ i 1))) ((> \"x\" 3) i))")))
+  (assert-has-type-error "do test expression is type-checked" '>
+    (get-type-errors result)))
+
+(let ((result (check-source-types "(do ((i 0 (+ i 1))) ((> i 3) (+ \"x\" i)))")))
+  (assert-has-type-error "do result expression is type-checked" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types "(do ((i 0 (+ i 1))) ((> i 3) i) (+ \"x\" i))")))
+  (assert-has-type-error "do body command is type-checked" '+
+    (get-type-errors result)))
+
+;; Inits see the outer binding, steps see the loop variable
+(let ((result (check-source-types "(let ((i \"a\")) (do ((i (+ i 1) (+ i 1))) ((> i 3) i)))")))
+  (assert-has-type-error "do init sees the outer binding" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types "(let ((i \"a\")) (do ((i 0 (+ i 1))) ((> i 3) i) (+ i 1)))")))
+  (assert-no-errors "do step, test and body see the loop variable"
+    (get-type-errors result)))
+
+(let ((result (check-source-types "(let ((n \"a\")) (do ((i 0 (+ i 1))) ((> i 3) (string-length n))))")))
+  (assert-no-errors "do keeps the outer env for non-loop names"
+    (get-type-errors result)))
+
+(let ((result (check-source-types "(define (g n) (do ((i 0 (+ i 1)) (acc '() (cons i acc))) ((= i n) acc)))")))
+  (assert-no-errors "valid do loop has no type errors"
+    (get-type-errors result)))
+
+;; A bound name shadows a builtin's signature, whatever its inferred type
+(let ((result (check-source-types "(define (g n) (do ((max 0 (+ max 1))) ((= max n) max)))")))
+  (assert-no-errors "do loop variable named after a builtin shadows it"
+    (get-type-errors result)))
+
+(let ((result (check-source-types "((lambda (max) (+ max 1)) 3)")))
+  (assert-no-errors "lambda parameter named after a builtin shadows it"
+    (get-type-errors result)))
+
+(let ((result (check-source-types "(+ 1 max)")))
+  (assert-has-type-error "an unbound builtin name still has its signature" '+
+    (get-type-errors result)))
+
+;; A do with no result expressions returns an unspecified value, not Void
+(let ((result (check-source-types "(+ 1 (do ((i 0 (+ i 1))) ((= i 3))))")))
+  (assert-no-errors "do with no result expressions is typed Any"
+    (get-type-errors result)))
+
+;; Malformed do forms are not the type pass's to reject, and must not crash it
+(define (crashes? source)
+  (guard (e (#t #t))
+    (check-source-types source)
+    #f))
+
+(assert-true "bare (do) does not crash the type pass"
+  (not (crashes? "(do)")))
+
+(assert-true "do with no test clause does not crash the type pass"
+  (not (crashes? "(do ((i 0)))")))
+
+;; ===================================================================
 ;; Summary
 ;; ===================================================================
 (newline)

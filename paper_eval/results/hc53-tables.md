@@ -4,9 +4,9 @@
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | gemma4-31b-cloud | 89/89 (100.0%) | 63/63 (100.0%) | 89/89 (100.0%) | 241/241 (100.0%) | 0 | 0 | 0 |
 | minimax-m3-cloud | 115/115 (100.0%) | 86/86 (100.0%) | 115/115 (100.0%) | 316/316 (100.0%) | 0 | 0 | 0 |
-| nemotron-3-ultra-cloud | 120/120 (100.0%) | 89/89 (100.0%) | 118/119 (99.2%) | 328/328 (100.0%) | 1 | 0 | 0 |
+| nemotron-3-ultra-cloud | 120/120 (100.0%) | 89/89 (100.0%) | 119/119 (100.0%) | 328/328 (100.0%) | 0 | 0 | 0 |
 | qwen3.5-latest | 72/72 (100.0%) | 45/45 (100.0%) | 72/72 (100.0%) | 189/189 (100.0%) | 0 | 0 | 0 |
-| all | 396/396 (100.0%) | 283/283 (100.0%) | 394/395 (99.7%) | 1,074/1,074 (100.0%) | 1 | 0 | 0 |
+| all | 396/396 (100.0%) | 283/283 (100.0%) | 395/395 (100.0%) | 1,074/1,074 (100.0%) | 0 | 0 | 0 |
 
 The parameters column seeds wrong-type arguments to builtin procedures, typed by data/type-signatures.scm, not JSON-Schema tool arguments: HumanEval programs call no tools, so tool-schema seeds wait for Tier B (HC-54).
 

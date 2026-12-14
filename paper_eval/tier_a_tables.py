@@ -1,0 +1,246 @@
+"""Tier A scoring tables for the HC-50 checker evaluation (card HC-75).
+
+Reads humaneval-<model>.jsonl from paper_eval.tier_a, keeping the last row
+per task. Every attempt ran whether or not the gate accepted it, so one
+results file yields all three scores. Ungated pass@1 is turn 0 passing its
+tests. Gated@0 is turn 0 accepted and passing. Gated@3 is the final attempt
+accepted and passing, since a run stops at the first accept. A model error
+fails the task. The ungated-to-gated gap is paired per task, so it gets an
+exact McNemar test and an Agresti-Min 95% interval. A false reject is a
+program the gate rejected that passed its tests, counted over every
+attempt. A checker error or timeout is not a rejection and has its own
+column. The plan is plans/hc-50-checker-paper-eval.md in the overlord vault.
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import math
+import os
+import re
+
+from paper_eval.tables import _row, rate, unfinished
+
+KINDS = {"WHITELIST VIOLATIONS": "whitelist", "TERMINATION VIOLATIONS": "termination",
+         "TYPE ERRORS": "type", "CONSTRAINT ERRORS": "constraint"}
+HEADER = re.compile(r"^([A-Z][A-Z ]+):", re.M)
+Z95 = 1.96
+
+
+def load(path: str) -> list[dict]:
+    """The last row per task, in order of each task's first row."""
+    rows: dict[str, dict] = {}
+    with open(path) as f:
+        for line in f:
+            if line.strip():
+                r = json.loads(line)
+                rows[r["name"]] = r
+    return list(rows.values())
+
+
+def outcome(record: dict) -> dict:
+    attempts = record.get("attempts") or []
+    first = attempts[0] if attempts else {}
+    last = attempts[-1] if attempts else {}
+    accepted = bool(last.get("accepted"))
+    return {"ungated": bool(first.get("passed")),
+            "gated0": bool(first.get("accepted") and first.get("passed")),
+            "gated3": accepted and bool(last.get("passed")),
+            "repairs": len(attempts) - 1 if accepted else None,
+            "error": record.get("error")}
+
+
+def mcnemar_p(ungated_only: int, gated_only: int) -> float:
+    """Exact two-sided McNemar p: a binomial test on the discordant pairs."""
+    n = ungated_only + gated_only
+    tail = sum(math.comb(n, k) for k in range(min(ungated_only, gated_only) + 1)) / 2 ** n
+    return min(1.0, 2 * tail)
+
+
+def format_p(p: float) -> str:
+    return "<0.001" if p < 0.001 else f"{p:.3f}"
+
+
+def paired_gap(n: int, ungated_only: int, gated_only: int) -> tuple[float, float, float]:
+    """Gated minus ungated, with an Agresti-Min 95% interval (0.5 added to each cell)."""
+    b, c, m = ungated_only + 0.5, gated_only + 0.5, n + 2
+    d = (c - b) / m
+    se = math.sqrt((b + c) - (c - b) ** 2 / m) / m
+    return (gated_only - ungated_only) / n, d - Z95 * se, d + Z95 * se
+
+
+def kinds(violations: str) -> str:
+    found = set(HEADER.findall(violations or ""))
+    names = [short for header, short in KINDS.items() if header in found]
+    return " + ".join(names) or "unclassified"
+
+
+def percentile(values: list[float], pct: int) -> float:
+    """Nearest-rank percentile, ranked in integers so no float rounds it."""
+    xs = sorted(values)
+    return xs[-(-pct * len(xs) // 100) - 1]
+
+
+def _labelled(models: dict[str, list[dict]]):
+    """Each model's records, then all of them under 'all'."""
+    names = sorted(models)
+    return [(m, models[m]) for m in names] + [("all", [r for m in names for r in models[m]])]
+
+
+def _attempts(records: list[dict]) -> list[dict]:
+    return [a for r in records for a in r.get("attempts") or []]
+
+
+def success_table(models: dict[str, list[dict]]) -> str:
+    lines = [_row(["model", "tasks", "ungated pass@1", "gated@0", "gated@3", "model errors"]),
+             _row(["---"] * 6)]
+    for label, records in _labelled(models):
+        outs = [outcome(r) for r in records]
+        n = len(outs)
+        lines.append(_row([label, f"{n:,}", *(rate(sum(o[k] for o in outs), n)
+                                       for k in ("ungated", "gated0", "gated3")),
+                           sum(o["error"] is not None for o in outs)]))
+    return "\n".join(lines)
+
+
+def _pp(x: float) -> str:
+    return f"{100 * x:+.1f}"
+
+
+def gap_table(models: dict[str, list[dict]]) -> str:
+    lines = [_row(["model", "comparison", "ungated only", "gated only", "gap (pp)",
+                   "95% CI (pp)", "McNemar p"]),
+             _row(["---"] * 7)]
+    for model in sorted(models):
+        outs = [outcome(r) for r in models[model]]
+        for key in ("gated0", "gated3"):
+            b = sum(o["ungated"] and not o[key] for o in outs)
+            c = sum(o[key] and not o["ungated"] for o in outs)
+            gap, lo, hi = paired_gap(len(outs), b, c)
+            lines.append(_row([model, key.replace("gated", "gated@"), b, c, _pp(gap),
+                               f"[{_pp(lo)}, {_pp(hi)}]", format_p(mcnemar_p(b, c))]))
+    return "\n".join(lines)
+
+
+def false_reject_table(models: dict[str, list[dict]]) -> str:
+    lines = [_row(["model", "passing programs", "accepted", "false reject",
+                   "turn-0 false reject", "checker error", "checker timeout"]),
+             _row(["---"] * 7)]
+    for label, records in _labelled(models):
+        passing = [a for a in _attempts(records) if a.get("passed")]
+        count = {s: sum(a.get("check_status") == s for a in passing)
+                 for s in ("accepted", "rejected", "error", "timeout")}
+        first = [a for a in passing if a.get("turn") == 0]
+        first_rejected = sum(a.get("check_status") == "rejected" for a in first)
+        lines.append(_row([label, f"{len(passing):,}", f"{count['accepted']:,}",
+                           rate(count["rejected"], len(passing)),
+                           rate(first_rejected, len(first)), count["error"],
+                           count["timeout"]]))
+    return "\n".join(lines)
+
+
+def bucket_table(models: dict[str, list[dict]]) -> str:
+    """False rejects partitioned by the combination of violation kinds reported."""
+    labelled = _labelled(models)
+    counts: dict[str, dict[str, int]] = {}
+    for label, records in labelled:
+        for a in _attempts(records):
+            if a.get("passed") and a.get("check_status") == "rejected":
+                bucket = counts.setdefault(kinds(a.get("violations")), {})
+                bucket[label] = bucket.get(label, 0) + 1
+    lines = [_row(["violation kinds", *(label for label, _ in labelled)]),
+             _row(["---"] * (len(labelled) + 1))]
+    for bucket in sorted(counts, key=lambda k: (-counts[k]["all"], k)):
+        lines.append(_row([bucket, *(counts[bucket].get(label, 0) for label, _ in labelled)]))
+    return "\n".join(lines)
+
+
+def repair_table(models: dict[str, list[dict]]) -> str:
+    lines = [_row(["model", "accepted at 0", "1", "2", "3", "never accepted", "model error",
+                   "mean repairs when accepted"]),
+             _row(["---"] * 8)]
+    for label, records in _labelled(models):
+        outs = [outcome(r) for r in records]
+        turns = [o["repairs"] for o in outs if o["repairs"] is not None]
+        unaccepted = [o for o in outs if o["repairs"] is None]
+        errors = sum(o["error"] is not None for o in unaccepted)
+        mean = f"{sum(turns) / len(turns):.2f}" if turns else "--"
+        lines.append(_row([label, *(turns.count(k) for k in range(4)),
+                           len(unaccepted) - errors, errors, mean]))
+    return "\n".join(lines)
+
+
+def latency_table(models: dict[str, list[dict]]) -> str:
+    lines = [_row(["model", "checks", "p50 (s)", "p95 (s)"]), _row(["---"] * 4)]
+    for label, records in _labelled(models):
+        secs = [a["check_seconds"] for a in _attempts(records)
+                if a.get("check_seconds") is not None]
+        cells = [f"{percentile(secs, q):.2f}" for q in (50, 95)] if secs else ["--", "--"]
+        lines.append(_row([label, f"{len(secs):,}", *cells]))
+    return "\n".join(lines)
+
+
+def error_list(models: dict[str, list[dict]]) -> str:
+    lines = []
+    for model in sorted(models):
+        by_error: dict[str, list[str]] = {}
+        for r in models[model]:
+            if r.get("error") is not None:
+                by_error.setdefault(r["error"], []).append(r["name"])
+        for error, names in sorted(by_error.items()):
+            lines.append(f"- {model}, {error} ({len(names)}): {', '.join(names)}")
+    return "\n".join(lines) or "No model errors."
+
+
+SECTIONS = [
+    ("Task success", success_table,
+     "Ungated pass@1 is one sample. Gated@3 allows up to four attempts, each repair prompted"
+     " with the checker's violations, so its rate also reflects the extra attempts. A model"
+     " error fails both gated scores. Ungated pass@1 still counts a turn 0 that ran before"
+     " the error."),
+    ("Gated vs ungated, paired per task", gap_table,
+     "Gap is gated minus ungated, over each model's tasks. The 95% interval is"
+     " Agresti-Min, which adds 0.5 to each cell and so centres slightly off the raw gap."
+     " McNemar p is the exact two-sided binomial test on the discordant pairs. Gated@0"
+     " implies ungated, so its gated-only count is 0 by construction."),
+    ("False rejects", false_reject_table,
+     "A false reject is a program the gate rejected that passed its tests. The pooled column"
+     " counts every attempt, so a task rejected repeatedly counts up to four times. The turn-0"
+     " column counts each task's first program only. A checker error or timeout is not a"
+     " rejection. These columns count passing programs only, so a checker error on a failing"
+     " program appears in neither."),
+    ("False-reject buckets", bucket_table,
+     "Every attempt's false reject, partitioned by the set of violation kinds it reported."),
+    ("Repair turns", repair_table,
+     "Repairs before the first accept. A never-accepted task spent all three repairs and is"
+     " left out of the mean."),
+    ("Checker latency", latency_table,
+     "Wall time per check over every attempt, nearest-rank percentiles."),
+    ("Model errors", error_list,
+     "Each task whose run ended in a model error, grouped by error. Some had answered"
+     " earlier turns."),
+]
+
+
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--results", default=os.path.join(os.path.dirname(__file__), "results"))
+    p.add_argument("--out", required=True)
+    args = p.parse_args(argv)
+    pattern = os.path.join(args.results, "humaneval-*.jsonl")
+    models = {os.path.basename(path)[len("humaneval-"):-len(".jsonl")]: load(path)
+              for path in sorted(glob.glob(pattern))}
+    text = "\n\n".join(f"## {title}\n\n{fn(models)}\n\n{note}"
+                       for title, fn, note in SECTIONS) + "\n"
+    missing = unfinished(pattern)
+    if missing:
+        text += ("\nNo .done marker, so a task ended in a model error or the run is unfinished: "
+                 + ", ".join(missing) + ".\n")
+    with open(args.out, "w") as f:
+        f.write(text)
+
+
+if __name__ == "__main__":
+    main()

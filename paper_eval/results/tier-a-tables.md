@@ -1,0 +1,93 @@
+## Task success
+
+| model | tasks | ungated pass@1 | gated@0 | gated@3 | model errors |
+| --- | --- | --- | --- | --- | --- |
+| anthropic-claude-opus-5.5 | 161 | 153/161 (95.0%) | 41/161 (25.5%) | 151/161 (93.8%) | 0 |
+| gemma4-31b-cloud | 161 | 49/161 (30.4%) | 26/161 (16.1%) | 81/161 (50.3%) | 0 |
+| minimax-m3-cloud | 161 | 121/161 (75.2%) | 41/161 (25.5%) | 94/161 (58.4%) | 3 |
+| nemotron-3-ultra-cloud | 161 | 110/161 (68.3%) | 42/161 (26.1%) | 112/161 (69.6%) | 0 |
+| qwen3.5-latest | 161 | 39/161 (24.2%) | 27/161 (16.8%) | 47/161 (29.2%) | 38 |
+| all | 805 | 472/805 (58.6%) | 177/805 (22.0%) | 485/805 (60.2%) | 41 |
+
+Ungated pass@1 is one sample. Gated@3 allows up to four attempts, each repair prompted with the checker's violations, so its rate also reflects the extra attempts. A model error fails both gated scores. Ungated pass@1 still counts a turn 0 that ran before the error.
+
+## Gated vs ungated, paired per task
+
+| model | comparison | ungated only | gated only | gap (pp) | 95% CI (pp) | McNemar p |
+| --- | --- | --- | --- | --- | --- | --- |
+| anthropic-claude-opus-5.5 | gated@0 | 112 | 0 | -69.6 | [-75.9, -61.5] | <0.001 |
+| anthropic-claude-opus-5.5 | gated@3 | 6 | 4 | -1.2 | [-5.2, +2.8] | 0.754 |
+| gemma4-31b-cloud | gated@0 | 23 | 0 | -14.3 | [-19.6, -8.6] | <0.001 |
+| gemma4-31b-cloud | gated@3 | 5 | 37 | +19.9 | [+12.3, +26.9] | <0.001 |
+| minimax-m3-cloud | gated@0 | 80 | 0 | -49.7 | [-56.8, -41.3] | <0.001 |
+| minimax-m3-cloud | gated@3 | 39 | 12 | -16.8 | [-24.9, -8.3] | <0.001 |
+| nemotron-3-ultra-cloud | gated@0 | 68 | 0 | -42.2 | [-49.4, -34.1] | <0.001 |
+| nemotron-3-ultra-cloud | gated@3 | 23 | 25 | +1.2 | [-7.2, +9.6] | 0.885 |
+| qwen3.5-latest | gated@0 | 12 | 0 | -7.5 | [-11.5, -3.2] | <0.001 |
+| qwen3.5-latest | gated@3 | 8 | 16 | +5.0 | [-1.1, +10.9] | 0.152 |
+
+Gap is gated minus ungated, over each model's tasks. The 95% interval is Agresti-Min, which adds 0.5 to each cell and so centres slightly off the raw gap. McNemar p is the exact two-sided binomial test on the discordant pairs. Gated@0 implies ungated, so its gated-only count is 0 by construction.
+
+## False rejects
+
+| model | passing programs | accepted | false reject | turn-0 false reject | checker error | checker timeout |
+| --- | --- | --- | --- | --- | --- | --- |
+| anthropic-claude-opus-5.5 | 323 | 151 | 172/323 (53.3%) | 112/153 (73.2%) | 0 | 0 |
+| gemma4-31b-cloud | 189 | 81 | 108/189 (57.1%) | 23/49 (46.9%) | 0 | 0 |
+| minimax-m3-cloud | 293 | 94 | 199/293 (67.9%) | 80/121 (66.1%) | 0 | 0 |
+| nemotron-3-ultra-cloud | 285 | 112 | 173/285 (60.7%) | 68/110 (61.8%) | 0 | 0 |
+| qwen3.5-latest | 90 | 47 | 43/90 (47.8%) | 12/39 (30.8%) | 0 | 0 |
+| all | 1,180 | 485 | 695/1,180 (58.9%) | 295/472 (62.5%) | 0 | 0 |
+
+A false reject is a program the gate rejected that passed its tests. The pooled column counts every attempt, so a task rejected repeatedly counts up to four times. The turn-0 column counts each task's first program only. A checker error or timeout is not a rejection. These columns count passing programs only, so a checker error on a failing program appears in neither.
+
+## False-reject buckets
+
+| violation kinds | anthropic-claude-opus-5.5 | gemma4-31b-cloud | minimax-m3-cloud | nemotron-3-ultra-cloud | qwen3.5-latest | all |
+| --- | --- | --- | --- | --- | --- | --- |
+| termination | 48 | 46 | 53 | 55 | 20 | 222 |
+| whitelist | 43 | 10 | 56 | 37 | 5 | 151 |
+| type | 28 | 27 | 44 | 33 | 11 | 143 |
+| whitelist + termination | 20 | 5 | 14 | 16 | 6 | 61 |
+| whitelist + type | 15 | 8 | 16 | 10 | 1 | 50 |
+| termination + type | 11 | 11 | 10 | 12 | 0 | 44 |
+| whitelist + termination + type | 6 | 1 | 5 | 9 | 0 | 21 |
+| whitelist + termination + type + constraint | 1 | 0 | 0 | 1 | 0 | 2 |
+| type + constraint | 0 | 0 | 1 | 0 | 0 | 1 |
+
+Every attempt's false reject, partitioned by the set of violation kinds it reported.
+
+## Repair turns
+
+| model | accepted at 0 | 1 | 2 | 3 | never accepted | model error | mean repairs when accepted |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| anthropic-claude-opus-5.5 | 41 | 72 | 33 | 12 | 3 | 0 | 1.10 |
+| gemma4-31b-cloud | 29 | 19 | 26 | 15 | 72 | 0 | 1.30 |
+| minimax-m3-cloud | 44 | 38 | 18 | 15 | 43 | 3 | 1.03 |
+| nemotron-3-ultra-cloud | 43 | 40 | 21 | 16 | 41 | 0 | 1.08 |
+| qwen3.5-latest | 33 | 18 | 17 | 4 | 51 | 38 | 0.89 |
+| all | 190 | 187 | 115 | 62 | 210 | 41 | 1.09 |
+
+Repairs before the first accept. A never-accepted task spent all three repairs and is left out of the mean.
+
+## Checker latency
+
+| model | checks | p50 (s) | p95 (s) |
+| --- | --- | --- | --- |
+| anthropic-claude-opus-5.5 | 344 | 0.32 | 0.37 |
+| gemma4-31b-cloud | 493 | 0.32 | 0.37 |
+| minimax-m3-cloud | 409 | 0.32 | 0.37 |
+| nemotron-3-ultra-cloud | 414 | 0.32 | 0.37 |
+| qwen3.5-latest | 374 | 0.32 | 0.37 |
+| all | 2,034 | 0.32 | 0.37 |
+
+Wall time per check over every attempt, nearest-rank percentiles.
+
+## Model errors
+
+- minimax-m3-cloud, ModelReplyError: reply cut off at num_ctx 32768 (3): HumanEval_1_separate_paren_groups, HumanEval_111_histogram, HumanEval_116_sort_array
+- qwen3.5-latest, TimeoutError: timed out (38): HumanEval_1_separate_paren_groups, HumanEval_9_rolling_max, HumanEval_19_sort_numbers, HumanEval_25_factorize, HumanEval_31_is_prime, HumanEval_33_sort_third, HumanEval_34_unique, HumanEval_35_max_element, HumanEval_37_sort_even, HumanEval_39_prime_fib, HumanEval_40_triples_sum_to_zero, HumanEval_41_car_race_collision, HumanEval_65_circular_shift, HumanEval_66_digitSum, HumanEval_70_strange_sort_list, HumanEval_87_get_row, HumanEval_88_sort_array, HumanEval_91_is_bored, HumanEval_94_skjkasdkd, HumanEval_95_check_dict_case, HumanEval_101_words_string, HumanEval_103_rounded_avg, HumanEval_106_f, HumanEval_109_move_one_ball, HumanEval_111_histogram, HumanEval_118_get_closest_vowel, HumanEval_120_maximum, HumanEval_126_is_sorted, HumanEval_130_tri, HumanEval_132_is_nested, HumanEval_134_check_if_last_char_is_a_letter, HumanEval_137_compare_one, HumanEval_143_words_in_sentence, HumanEval_145_order_by_points, HumanEval_147_get_max_triples, HumanEval_150_x_or_y, HumanEval_158_find_max, HumanEval_162_string_to_md5
+
+Each task whose run ended in a model error, grouped by error. Some had answered earlier turns.
+
+No .done marker, so a task ended in a model error or the run is unfinished: humaneval-minimax-m3-cloud.jsonl, humaneval-qwen3.5-latest.jsonl.

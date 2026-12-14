@@ -1,0 +1,275 @@
+"""Tests for paper_eval.tier_a_tables, HC-75's Tier A scoring tables.
+
+Run from harness-checker/:
+    python3 -m unittest discover -s paper_eval/tests -t .
+"""
+
+import contextlib
+import io
+import json
+import os
+import tempfile
+import unittest
+
+from paper_eval import tier_a_tables as t
+
+
+def attempt(status, passed, violations=None, seconds=0.5, turn=0):
+    return {"turn": turn, "accepted": status == "accepted", "check_status": status,
+            "violations": "" if status == "accepted" else (violations or "x"),
+            "check_seconds": seconds, "passed": passed}
+
+
+def task(name, *attempts, error=None):
+    return {"name": name, "attempts": [dict(a, turn=i) for i, a in enumerate(attempts)],
+            "error": error}
+
+
+WL = "WHITELIST VIOLATIONS:\n  - make-hashtable (unbound)\n1 violation(s) total."
+TERM = "TERMINATION VIOLATIONS:\n  - loop\n1 violation(s) total."
+BOTH = "WHITELIST VIOLATIONS:\n  - f\nTERMINATION VIOLATIONS:\n  - g\n2 violation(s) total."
+
+
+class TestOutcome(unittest.TestCase):
+    def test_accepted_and_passed_at_turn_zero_passes_everything(self):
+        o = t.outcome(task("T", attempt("accepted", True)))
+        self.assertEqual((o["ungated"], o["gated0"], o["gated3"], o["repairs"]),
+                         (True, True, True, 0))
+
+    def test_rejected_but_passing_turn_zero_counts_ungated_only(self):
+        o = t.outcome(task("T", attempt("rejected", True, WL), attempt("rejected", True, WL),
+                           attempt("rejected", False, WL), attempt("rejected", True, WL)))
+        self.assertEqual((o["ungated"], o["gated0"], o["gated3"], o["repairs"]),
+                         (True, False, False, None))
+
+    def test_repair_that_is_accepted_and_passes_counts_gated3(self):
+        o = t.outcome(task("T", attempt("rejected", False, WL), attempt("accepted", True)))
+        self.assertEqual((o["ungated"], o["gated0"], o["gated3"], o["repairs"]),
+                         (False, False, True, 1))
+
+    def test_accepted_but_failing_is_not_a_pass_yet_still_costs_its_repairs(self):
+        o = t.outcome(task("T", attempt("rejected", True, WL), attempt("rejected", True, WL),
+                           attempt("accepted", False)))
+        self.assertEqual((o["ungated"], o["gated0"], o["gated3"], o["repairs"]),
+                         (True, False, False, 2))
+
+    def test_model_error_with_no_attempts_fails_everything(self):
+        o = t.outcome(task("T", error="TimeoutError: timed out"))
+        self.assertEqual((o["ungated"], o["gated0"], o["gated3"], o["repairs"]),
+                         (False, False, False, None))
+        self.assertEqual(o["error"], "TimeoutError: timed out")
+
+    def test_model_error_mid_repair_keeps_turn_zero_and_fails_gated3(self):
+        o = t.outcome(task("T", attempt("rejected", True, WL), error="TimeoutError: timed out"))
+        self.assertEqual((o["ungated"], o["gated0"], o["gated3"]), (True, False, False))
+
+
+class TestLastRowPerTask(unittest.TestCase):
+    def test_a_later_row_for_the_same_task_replaces_the_earlier(self):
+        rows = [task("A", error="TimeoutError: timed out"), task("B", attempt("accepted", True)),
+                task("A", attempt("accepted", True))]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "humaneval-m.jsonl")
+            with open(path, "w") as f:
+                f.write("\n".join(json.dumps(r) for r in rows) + "\n")
+            got = t.load(path)
+        self.assertEqual([r["name"] for r in got], ["A", "B"])
+        self.assertIsNone(got[0]["error"])
+
+
+class TestMcNemar(unittest.TestCase):
+    def test_no_discordant_pairs_is_p_one(self):
+        self.assertEqual(t.mcnemar_p(0, 0), 1.0)
+
+    def test_exact_two_sided_binomial(self):
+        # n=10, k<=1: (1 + 10) / 1024, doubled.
+        self.assertAlmostEqual(t.mcnemar_p(1, 9), 22 / 1024)
+        self.assertAlmostEqual(t.mcnemar_p(9, 1), 22 / 1024)
+
+    def test_balanced_split_is_capped_at_one(self):
+        self.assertEqual(t.mcnemar_p(3, 3), 1.0)
+
+    def test_p_below_a_thousandth_prints_as_a_bound(self):
+        self.assertEqual(t.format_p(0.0004), "<0.001")
+        self.assertEqual(t.format_p(0.001), "0.001")
+        self.assertEqual(t.format_p(0.7539), "0.754")
+
+
+class TestPairedCI(unittest.TestCase):
+    def test_agresti_min_interval_around_the_raw_gap(self):
+        # 100 pairs: 10 ungated-only, 30 gated-only. Raw gap +0.20.
+        gap, lo, hi = t.paired_gap(n=100, ungated_only=10, gated_only=30)
+        self.assertAlmostEqual(gap, 0.20)
+        # Adjusted: b'=10.5, c'=30.5, N'=102, d'=20/102,
+        # var=(41 - (20)**2/102)/102**2.
+        d = 20 / 102
+        se = ((41 - 400 / 102) ** 0.5) / 102
+        self.assertAlmostEqual(lo, d - 1.96 * se)
+        self.assertAlmostEqual(hi, d + 1.96 * se)
+
+    def test_no_discordant_pairs_still_has_width(self):
+        gap, lo, hi = t.paired_gap(n=50, ungated_only=0, gated_only=0)
+        self.assertEqual(gap, 0.0)
+        self.assertLess(lo, 0.0)
+        self.assertGreater(hi, 0.0)
+
+
+class TestKinds(unittest.TestCase):
+    def test_each_header_maps_to_a_short_name_in_fixed_order(self):
+        self.assertEqual(t.kinds(BOTH), "whitelist + termination")
+        self.assertEqual(t.kinds("TYPE ERRORS:\n  - x\nCONSTRAINT ERRORS:\n  - y"),
+                         "type + constraint")
+
+    def test_text_with_no_header_is_unclassified(self):
+        self.assertEqual(t.kinds("something odd"), "unclassified")
+
+
+class TestPercentile(unittest.TestCase):
+    def test_nearest_rank(self):
+        xs = list(range(1, 21))
+        self.assertEqual(t.percentile(xs, 50), 10)
+        self.assertEqual(t.percentile(xs, 95), 19)
+        self.assertEqual(t.percentile(list(range(1, 22)), 95), 20)
+        self.assertEqual(t.percentile([3.0, 1.0], 50), 1.0)
+        self.assertEqual(t.percentile([7.0], 95), 7.0)
+        # Rank exactly 101: a divisor off by one lands on 100.
+        self.assertEqual(t.percentile(list(range(1, 203)), 50), 101)
+
+
+MODELS = {
+    "m1": [task("A", attempt("accepted", True)),
+           task("B", attempt("rejected", True, WL), attempt("accepted", True)),
+           task("C", attempt("rejected", False, TERM), attempt("rejected", True, BOTH),
+                attempt("error", False, "Exception in read: eof"), attempt("rejected", False, TERM)),
+           task("D", error="TimeoutError: timed out")],
+    "m2": [task("A", attempt("rejected", False, WL), attempt("accepted", True, seconds=2.0))],
+}
+
+
+class TestTables(unittest.TestCase):
+    def test_success_table_one_row_per_model_then_all(self):
+        lines = t.success_table(MODELS).splitlines()
+        self.assertEqual(lines[0], "| model | tasks | ungated pass@1 | gated@0 | gated@3"
+                                   " | model errors |")
+        self.assertEqual(lines[1], "| --- | --- | --- | --- | --- | --- |")
+        self.assertEqual(lines[2], "| m1 | 4 | 2/4 (50.0%) | 1/4 (25.0%) | 2/4 (50.0%) | 1 |")
+        self.assertEqual(lines[3], "| m2 | 1 | 0/1 (0.0%) | 0/1 (0.0%) | 1/1 (100.0%) | 0 |")
+        self.assertEqual(lines[4], "| all | 5 | 2/5 (40.0%) | 1/5 (20.0%) | 3/5 (60.0%) | 1 |")
+        self.assertEqual(len(lines), 5)
+
+    def test_gap_table_pairs_each_gate_with_ungated(self):
+        lines = t.gap_table(MODELS).splitlines()
+        self.assertEqual(lines[0], "| model | comparison | ungated only | gated only"
+                                   " | gap (pp) | 95% CI (pp) | McNemar p |")
+        self.assertEqual(lines[1], "| --- | --- | --- | --- | --- | --- | --- |")
+        # m1 gated@0: B ungated-only, no gated-only; gap -25.0.
+        self.assertTrue(lines[2].startswith("| m1 | gated@0 | 1 | 0 | -25.0 | ["), lines[2])
+        self.assertTrue(lines[2].endswith("| 1.000 |"), lines[2])
+        # m1 gated@3: no discordant pairs.
+        self.assertTrue(lines[3].startswith("| m1 | gated@3 | 0 | 0 | +0.0 | ["), lines[3])
+        self.assertTrue(lines[5].startswith("| m2 | gated@3 | 0 | 1 | +100.0 | ["), lines[5])
+        self.assertEqual(len(lines), 6)
+
+    def test_false_reject_table_counts_passing_programs_over_every_attempt(self):
+        lines = t.false_reject_table(MODELS).splitlines()
+        self.assertEqual(lines[0], "| model | passing programs | accepted | false reject"
+                                   " | turn-0 false reject | checker error | checker timeout |")
+        self.assertEqual(lines[1], "| --- | --- | --- | --- | --- | --- | --- |")
+        # m1 passing: A0, B0, B1, C1. Rejected: B0, C1. Turn 0 passing: A0, B0.
+        self.assertEqual(lines[2], "| m1 | 4 | 2 | 2/4 (50.0%) | 1/2 (50.0%) | 0 | 0 |")
+        self.assertEqual(lines[3], "| m2 | 1 | 1 | 0/1 (0.0%) | 0/0 (--) | 0 | 0 |")
+        self.assertEqual(lines[4], "| all | 5 | 3 | 2/5 (40.0%) | 1/2 (50.0%) | 0 | 0 |")
+
+    def test_checker_error_on_a_passing_program_is_its_own_column(self):
+        rows = {"m": [task("A", attempt("error", True, "Exception in read: eof"),
+                           attempt("timeout", True, "checker timed out"))]}
+        lines = t.false_reject_table(rows).splitlines()
+        self.assertEqual(lines[2], "| m | 2 | 0 | 0/2 (0.0%) | 0/1 (0.0%) | 1 | 1 |")
+
+    def test_bucket_table_partitions_false_rejects_by_kind_combination(self):
+        lines = t.bucket_table(MODELS).splitlines()
+        self.assertEqual(lines[0], "| violation kinds | m1 | m2 | all |")
+        self.assertEqual(lines[1], "| --- | --- | --- | --- |")
+        self.assertEqual(lines[2:], ["| whitelist | 1 | 0 | 1 |",
+                                     "| whitelist + termination | 1 | 0 | 1 |"])
+
+    def test_repair_table_counts_turns_to_acceptance(self):
+        lines = t.repair_table(MODELS).splitlines()
+        self.assertEqual(lines[0], "| model | accepted at 0 | 1 | 2 | 3 | never accepted"
+                                   " | model error | mean repairs when accepted |")
+        self.assertEqual(lines[1], "| --- | --- | --- | --- | --- | --- | --- | --- |")
+        self.assertEqual(lines[2], "| m1 | 1 | 1 | 0 | 0 | 1 | 1 | 0.50 |")
+        self.assertEqual(lines[3], "| m2 | 0 | 1 | 0 | 0 | 0 | 0 | 1.00 |")
+
+    def test_model_errors_and_never_accepted_are_separate_columns(self):
+        rows = {"m": [task("A", error="TimeoutError: timed out"),
+                      task("B", attempt("rejected", True, WL), error="TimeoutError: timed out"),
+                      task("C", attempt("rejected", True, WL))]}
+        self.assertEqual(t.repair_table(rows).splitlines()[2],
+                         "| m | 0 | 0 | 0 | 0 | 1 | 2 | -- |")
+
+    def test_latency_table_reports_p50_p95_seconds(self):
+        lines = t.latency_table(MODELS).splitlines()
+        self.assertEqual(lines[0], "| model | checks | p50 (s) | p95 (s) |")
+        self.assertEqual(lines[1], "| --- | --- | --- | --- |")
+        self.assertEqual(lines[2], "| m1 | 7 | 0.50 | 0.50 |")
+        self.assertEqual(lines[3], "| m2 | 2 | 0.50 | 2.00 |")
+        self.assertEqual(lines[4], "| all | 9 | 0.50 | 2.00 |")
+
+    def test_latency_p95_is_the_nineteenth_of_twenty(self):
+        secs = iter(range(1, 21))
+        rows = {"m": [task(n, *(attempt("rejected", False, WL, seconds=next(secs))
+                                for _ in range(4))) for n in "ABCDE"]}
+        self.assertEqual(t.latency_table(rows).splitlines()[2], "| m | 20 | 10.00 | 19.00 |")
+
+    def test_counts_over_a_thousand_carry_a_comma(self):
+        rows = {"m": [task(str(i), attempt("accepted", True)) for i in range(1000)]}
+        self.assertEqual(t.latency_table(rows).splitlines()[2], "| m | 1,000 | 0.50 | 0.50 |")
+        self.assertTrue(t.false_reject_table(rows).splitlines()[2].startswith(
+            "| m | 1,000 | 1,000 |"))
+        self.assertTrue(t.success_table(rows).splitlines()[2].startswith("| m | 1,000 |"))
+
+    def test_error_list_names_each_errored_task(self):
+        self.assertEqual(t.error_list(MODELS),
+                         "- m1, TimeoutError: timed out (1): D")
+
+    def test_error_list_when_none(self):
+        self.assertEqual(t.error_list({"m": [task("A", attempt("accepted", True))]}),
+                         "No model errors.")
+
+
+class TestMain(unittest.TestCase):
+    def test_out_is_required(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            t.main([])
+
+    def test_help_describes_the_module_by_its_first_docstring_line(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            t.main(["--help"])
+        self.assertIn("Tier A scoring tables for the HC-50 checker evaluation", out.getvalue())
+
+    def test_writes_every_section_and_flags_unfinished_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            for model, rows in MODELS.items():
+                with open(os.path.join(d, f"humaneval-{model}.jsonl"), "w") as f:
+                    f.write("\n".join(json.dumps(r) for r in rows) + "\n")
+            open(os.path.join(d, "humaneval-m2.jsonl.done"), "w").close()
+            out = os.path.join(d, "out.md")
+            t.main(["--results", d, "--out", out])
+            with open(out) as f:
+                text = f.read()
+        for heading in ["## Task success", "## Gated vs ungated, paired per task", "## False rejects",
+                        "## False-reject buckets", "## Repair turns", "## Checker latency",
+                        "## Model errors"]:
+            self.assertIn(heading + "\n", text)
+        self.assertIn("| m1 | 4 | 2/4 (50.0%)", text)
+        self.assertIn("No .done marker, so a task ended in a model error or the run is unfinished:"
+                      " humaneval-m1.jsonl.", text)
+        self.assertIn("Agresti-Min", text)
+        self.assertIn("up to four attempts", text)
+        self.assertIn("Ungated pass@1 still counts a turn 0 that ran before the error.", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

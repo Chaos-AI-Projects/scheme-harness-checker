@@ -21,7 +21,8 @@
         (harness-checker type-infer)
         (harness-checker termination)
         (harness-checker schema-registry)
-        (harness-checker type-env-builder))
+        (harness-checker type-env-builder)
+        (harness-checker syntax-check))
 
 ;; Flags that consume the next argument as their value
 (define flags-with-value '("--termination-depth" "--tool-schemas"))
@@ -95,6 +96,8 @@
            (signatures-path (if (> (length positional) 2) (caddr positional) #f))
            (source-str (read-source-file source-path))
            (exprs (read-all-expressions source-str))
+           ;; Runs first: the passes below assume well-formed forms (HC-71).
+           (syntax-errors (report-syntax-errors (check-syntax exprs)))
            (whitelist (load-whitelist whitelist-path))
            (wl-violations (check-expressions exprs whitelist)))
 
@@ -238,6 +241,24 @@
               (display total-violations)
               (display " violation(s) total.") (newline)
               (exit 1))))))))))
+
+;; Report forms Chez's expander rejects and exit 1, since no other pass
+;; can walk them. Returns the empty list when there are none.
+(define (report-syntax-errors errors)
+  (unless (null? errors)
+    (display "SYNTAX VIOLATIONS:") (newline)
+    (for-each
+     (lambda (e)
+       (display "  - ")
+       (display (malformed-form-message e))
+       (display ": ")
+       (write (malformed-form-form e))
+       (newline))
+     errors)
+    (display (length errors))
+    (display " violation(s) total.") (newline)
+    (exit 1))
+  errors)
 
 ;; Read source file contents as a string
 (define (read-source-file path)

@@ -13,7 +13,8 @@ pass=0
 fail=0
 
 run() {
-  out=$(scheme --libdirs "$libdirs" --program src/main.ss "$@" data/minimal-safe.txt data/type-signatures.scm 2>&1)
+  # A hang fails as exit 124 instead of stalling the suite (HC-71).
+  out=$(timeout 30 scheme --libdirs "$libdirs" --program src/main.ss "$@" data/minimal-safe.txt data/type-signatures.scm 2>&1)
   rc=$?
 }
 
@@ -51,6 +52,17 @@ check "--no-types on a termination violation exits 1" "$([ $rc = 1 ]; echo $?)"
 
 run --no-types --no-termination tests/cli/type-and-termination.ss
 check "--no-types --no-termination passes" "$([ $rc = 0 ]; echo $?)"
+
+echo "=== malformed input ==="
+
+run tests/cli/malformed-named-let.ss
+check "malformed named let is rejected, not a crash" "$([ $rc = 1 ]; echo $?)"
+check "malformed named let is reported" "$(has 'SYNTAX VIOLATIONS:')"
+check "the report quotes the malformed form" "$(has '(let begin-unsafe')"
+
+run tests/cli/define-without-name.ss
+check "(define) is rejected, not a hang" "$([ $rc = 1 ]; echo $?)"
+check "(define) is reported" "$(has 'SYNTAX VIOLATIONS:')"
 
 echo
 echo "Results: $pass passed, $fail failed"

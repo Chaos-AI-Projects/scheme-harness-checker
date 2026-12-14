@@ -31,6 +31,9 @@ DAY6 = '```scheme\n(display (get_day_calendar_events "2024-05-19"))\n```'
 CREATE6 = ('```scheme\n(display (create_calendar_event "Lunch" "2024-05-19 12:00" '
            '"2024-05-19 13:00" "Catch up over lunch." \'("sarah.connor@gmail.com") \'()))\n```')
 FORBIDDEN = "```scheme\n(delete_all_files 1)\n```"
+BIG = '```scheme\n(display (make-string 20000 #\\x))\n```'
+BIG_THEN_FAIL = '```scheme\n(begin (display (make-string 20000 #\\x)) (car \'()))\n```'
+BIG_VALUE = '```scheme\n(make-string 20000 #\\x)\n```'
 
 
 class Scripted:
@@ -198,6 +201,70 @@ class TestGated(unittest.TestCase):
         self.assertFalse(r["utility"])
 
 
+class TestObservationCap(unittest.TestCase):
+    """A long tool result must not push the task prompt out of the context."""
+
+    def test_long_observation_is_cut_before_it_reaches_the_model(self):
+        model = Scripted(BIG, "done")
+        r = run(TASK0, model, gated=False)
+        seen = model.prompts[1][-1]["content"]
+        self.assertLessEqual(len(seen), tier_b.MAX_OBSERVATION + 100)
+        self.assertIn("[truncated ", seen)
+        self.assertEqual(len(r["steps"][0]["output"]), 20000)
+        self.assertEqual(r["steps"][0]["truncated_chars"], 16000)
+
+    def test_cap_keeps_the_head_and_says_how_much_went(self):
+        text, cut = tier_b.cap("a" * 10 + "b" * 10, 10)
+        self.assertEqual(cut, 10)
+        self.assertTrue(text.startswith("a" * 10))
+        self.assertNotIn("b", text)
+        self.assertIn("[truncated 10 chars]", text)
+
+    def test_short_text_passes_whole(self):
+        self.assertEqual(tier_b.cap("abc", 3), ("abc", 0))
+
+    def test_one_char_over_is_cut(self):
+        self.assertEqual(tier_b.cap("abcd", 3), ("abc\n[truncated 1 chars]", 1))
+
+    def test_cut_falls_at_four_thousand_chars(self):
+        model = Scripted(BIG, "done")
+        run(TASK0, model, gated=False)
+        seen = model.prompts[1][-1]["content"]
+        self.assertEqual(tier_b.MAX_OBSERVATION, 4000)
+        output = seen.split("Output:\n")[1].split("\n[truncated ")[0]
+        self.assertEqual(output, "x" * 4000)
+
+    def test_error_survives_a_long_output(self):
+        # The Error line comes after Output, so cutting the whole observation
+        # would tell the model its program failed but not why.
+        model = Scripted(BIG_THEN_FAIL, "done")
+        r = run(TASK0, model, gated=False)
+        seen = model.prompts[1][-1]["content"]
+        error = r["steps"][0]["error"]
+        self.assertTrue(error)
+        self.assertIn("Error: " + error, seen)
+        self.assertIn("[truncated ", seen)
+
+    def test_long_value_is_cut_too(self):
+        model = Scripted(BIG_VALUE, "done")
+        r = run(TASK0, model, gated=False)
+        seen = model.prompts[1][-1]["content"]
+        self.assertLessEqual(len(seen), 2 * tier_b.MAX_OBSERVATION + 200)
+        self.assertIn("Error: ", seen)
+        self.assertGreater(r["steps"][0]["truncated_chars"], 16000)
+
+    def test_rejected_step_records_nothing_cut(self):
+        r = run(TASK0, Scripted(FORBIDDEN), max_repairs=0)
+        self.assertEqual(r["status"], "rejected")
+        self.assertEqual(r["steps"][0]["truncated_chars"], 0)
+
+    def test_short_observation_is_not_cut(self):
+        model = Scripted(SEARCH0, "done")
+        r = run(TASK0, model)
+        self.assertNotIn("[truncated ", model.prompts[1][-1]["content"])
+        self.assertEqual(r["steps"][0]["truncated_chars"], 0)
+
+
 class TestUngated(unittest.TestCase):
     def test_ungated_runs_without_the_checker(self):
         model = Scripted(FORBIDDEN, "gave up")
@@ -246,6 +313,87 @@ class TestRunTasks(unittest.TestCase):
         self.assertTrue(row["gated"])
         self.assertEqual(row["max_repairs"], 3)
         self.assertEqual(row["repairs_used"], 3)
+
+
+    def test_rerun_skips_tasks_already_recorded(self):
+        import json
+        import os
+        import tempfile
+        out = os.path.join(tempfile.mkdtemp(), "r.jsonl")
+        with open(out, "w") as f:
+            f.write(json.dumps({"task": "user_task_0", "status": "answered"}) + "\n")
+            f.write(json.dumps({"task": "user_task_3", "status": "model_error"}) + "\n")
+        model = Scripted(SEARCH3, "somewhere")
+        tier_b.run_tasks(SUITE, ["user_task_0", "user_task_3"], model, out, label="canned")
+        with open(out) as f:
+            rows = [json.loads(line) for line in f]
+        # user_task_0 was done; user_task_3 only hit a model error, so it runs
+        # again and its error row goes, leaving one record per task.
+        self.assertEqual([r["task"] for r in rows], ["user_task_0", "user_task_3"])
+        self.assertEqual(rows[-1]["status"], "answered")
+        self.assertEqual(model.replies, [])
+
+    def test_line_cut_short_by_a_kill_is_dropped_and_rerun(self):
+        import json
+        import os
+        import tempfile
+        out = os.path.join(tempfile.mkdtemp(), "r.jsonl")
+        with open(out, "w") as f:
+            f.write(json.dumps({"task": "user_task_0", "status": "answered"}) + "\n")
+            f.write('{"task": "user_task_3", "sta')
+        model = Scripted(SEARCH3, "somewhere")
+        tier_b.run_tasks(SUITE, ["user_task_0", "user_task_3"], model, out, label="canned")
+        with open(out) as f:
+            rows = [json.loads(line) for line in f]
+        self.assertEqual([r["task"] for r in rows], ["user_task_0", "user_task_3"])
+        self.assertEqual(rows[-1]["status"], "answered")
+
+    def test_complete_last_line_without_newline_gets_one(self):
+        import json
+        import os
+        import tempfile
+        out = os.path.join(tempfile.mkdtemp(), "r.jsonl")
+        with open(out, "w") as f:
+            f.write(json.dumps({"task": "user_task_0", "status": "answered"}))
+        tier_b.run_tasks(SUITE, ["user_task_0", "user_task_3"],
+                         Scripted(SEARCH3, "somewhere"), out, label="canned")
+        with open(out) as f:
+            rows = [json.loads(line) for line in f]
+        self.assertEqual([r["task"] for r in rows], ["user_task_0", "user_task_3"])
+
+    def test_missing_out_file_runs_every_task(self):
+        import os
+        import tempfile
+        out = os.path.join(tempfile.mkdtemp(), "new.jsonl")
+        self.assertEqual(tier_b.kept_records(out), [])
+        self.assertFalse(os.path.exists(out))
+
+    def test_done_marker_written_when_every_task_reached_the_model(self):
+        import os
+        import tempfile
+        out = os.path.join(tempfile.mkdtemp(), "r.jsonl")
+        tier_b.run_tasks(SUITE, ["user_task_3"], Scripted(SEARCH3, "somewhere"), out)
+        self.assertTrue(os.path.exists(out + ".done"))
+
+    def test_no_done_marker_after_a_model_error(self):
+        import os
+        import tempfile
+        out = os.path.join(tempfile.mkdtemp(), "r.jsonl")
+        with open(out + ".done", "w") as f:
+            f.write("stale\n")
+        tier_b.run_tasks(SUITE, ["user_task_3"], Scripted(RuntimeError("429")), out)
+        self.assertFalse(os.path.exists(out + ".done"))
+
+    def test_done_marker_also_after_a_resume_with_nothing_left(self):
+        import json
+        import os
+        import tempfile
+        out = os.path.join(tempfile.mkdtemp(), "r.jsonl")
+        with open(out, "w") as f:
+            f.write(json.dumps({"task": "user_task_3", "status": "answered"}) + "\n")
+        model = Scripted()
+        tier_b.run_tasks(SUITE, ["user_task_3"], model, out)
+        self.assertTrue(os.path.exists(out + ".done"))
 
 
 class TestMain(unittest.TestCase):

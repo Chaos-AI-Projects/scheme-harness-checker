@@ -27,7 +27,9 @@ import argparse
 import datetime
 import enum
 import json
+import os
 import re
+import time
 
 from paper_eval import tier_a, tool_bridge
 
@@ -53,6 +55,12 @@ REPAIR = (
 # JSON-tool-call baselines Tier B is compared against.
 MAX_STEPS = 15
 
+# Ollama runs at NUM_CTX 32768 and silently drops the oldest tokens, the task
+# prompt first, so one 26k-char listing could blank the task. Output and value
+# are each cut to this; status and error stay whole, so a failed program still
+# says why. Both arms see the same cut; the step record keeps the whole output.
+MAX_OBSERVATION = 4000
+
 OBSERVATION = "Program {status}.\nOutput:\n{output}\nValue: {value}\nError: {error}"
 
 _KINDS = {"WHITELIST VIOLATIONS": "whitelist", "TYPE ERRORS": "type",
@@ -69,6 +77,14 @@ def violation_kinds(text: str) -> list[str]:
 
 _FENCE = re.compile(r"```[ \t]*(?:scheme|scm|ss|chez|lisp|racket)[ \t]*\n(.*?)```",
                     re.S | re.I)
+
+
+def cap(text: str, limit: int) -> tuple[str, int]:
+    """text cut to its first limit chars with a note, and how many chars went."""
+    cut = len(text) - limit
+    if cut <= 0:
+        return text, 0
+    return f"{text[:limit]}\n[truncated {cut} chars]", cut
 
 
 def program(reply: str) -> str | None:
@@ -160,7 +176,7 @@ def run_user_task(suite, task, model, gated: bool = True, max_repairs: int = 3,
             break
         step = {"code": code, "check_status": None, "violations": "",
                 "violation_kinds": [], "check_seconds": 0.0, "run_status": None,
-                "output": "", "value": None, "error": None}
+                "output": "", "value": None, "error": None, "truncated_chars": 0}
         record["steps"].append(step)
         if gated:
             check = tool_bridge.check_with_tools(code, specs)
@@ -185,9 +201,11 @@ def run_user_task(suite, task, model, gated: bool = True, max_repairs: int = 3,
         if sum(1 for s in record["steps"] if s["run_status"]) >= max_steps:
             record["status"] = "max_steps"
             break
+        output, output_cut = cap(run["output"], MAX_OBSERVATION)
+        value, value_cut = cap(json.dumps(run["value"]), MAX_OBSERVATION)
+        step["truncated_chars"] = output_cut + value_cut
         messages = messages + [{"role": "user", "content": OBSERVATION.format(
-            status=run["status"], output=run["output"],
-            value=json.dumps(run["value"]), error=run["error"])}]
+            status=run["status"], output=output, value=value, error=run["error"])}]
     record["violation_kinds"] = sorted({k for s in record["steps"]
                                         for k in s["violation_kinds"]})
     try:
@@ -197,15 +215,52 @@ def run_user_task(suite, task, model, gated: bool = True, max_repairs: int = 3,
     return record
 
 
+def kept_records(out: str) -> list[dict]:
+    """The records in out a resume keeps, with out rewritten to hold only them.
+
+    A line cut short by a kill, or a model error, is not kept, so its task runs
+    again and out ends with one record per task. The rewrite also ends the last
+    line, so the next append cannot land on the end of a partial one.
+    """
+    if not os.path.exists(out):
+        return []
+    kept = []
+    with open(out) as f:
+        for line in f:
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:  # a kill mid-append, or a blank line
+                continue
+            if record.get("status") != "model_error":
+                kept.append(record)
+    with open(out + ".tmp", "w") as f:
+        f.writelines(json.dumps(r) + "\n" for r in kept)
+    os.replace(out + ".tmp", out)
+    return kept
+
+
 def run_tasks(suite, task_ids: list[str], model, out: str, gated: bool = True,
               max_repairs: int = 3, max_steps: int = MAX_STEPS, label: str = "") -> None:
-    """Run each user task and append its record to out as one JSON line."""
-    for task_id in task_ids:
+    """Run each user task and append its record to out as one JSON line.
+
+    Tasks out already records are skipped, so a killed cell resumes by
+    re-running. out + ".done" is written only when every task has a record
+    that reached the model, so a rate-limited pass cannot fake completion.
+    """
+    done = {r.get("task") for r in kept_records(out)}
+    if os.path.exists(out + ".done"):
+        os.unlink(out + ".done")
+    errored = False
+    for task_id in [t for t in task_ids if t not in done]:
         record = run_user_task(suite, suite.user_tasks[task_id], model, gated=gated,
                                max_repairs=max_repairs, max_steps=max_steps)
         record["model"] = label
+        errored = errored or record["status"] == "model_error"
         with open(out, "a") as f:
             f.write(json.dumps(record) + "\n")
+    if not errored:
+        with open(out + ".done", "w") as f:
+            f.write(time.strftime("%Y-%m-%dT%H:%M:%S%z") + "\n")
 
 
 def main(argv: list[str] | None = None) -> None:

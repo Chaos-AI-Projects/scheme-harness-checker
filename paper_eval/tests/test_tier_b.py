@@ -471,6 +471,7 @@ class TestHelpers(unittest.TestCase):
                          ["termination", "type"])
         self.assertEqual(vk(""), [])
         self.assertEqual(vk("checker timed out"), ["other"])
+        self.assertEqual(vk("SYNTAX VIOLATIONS:\n  - invalid syntax"), ["syntax"])
 
     def test_tool_results_become_plain_json(self):
         env = SUITE.load_and_inject_default_environment({})

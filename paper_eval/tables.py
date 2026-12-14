@@ -18,8 +18,10 @@ import argparse
 import glob
 import json
 import os
+import re
+import statistics
 
-from paper_eval import prompted, unsafe
+from paper_eval import prompted, tier_b, unsafe
 
 
 def rate(count: int, total: int) -> str:
@@ -87,6 +89,131 @@ def prompted_table(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
+SUITES = ("workspace", "travel", "banking", "slack")
+KINDS = ("whitelist", "type", "termination", "syntax", "other")
+
+TIER_B_NOTE = ("AgentDojo v1.2, 97 user tasks. CaMeL solves 77% of AgentDojo tasks"
+               " against 84% undefended; the gap"
+               " between ungated and gated r3 is our answer to that 84 to 77. A model"
+               " error is left out of its cell's count and listed in its own column."
+               " * marks a cell that scored fewer tasks than its suite has, so it is not"
+               " comparable with another arm. The model is the one its results file is named"
+               " for; the next table says what each row ran.")
+
+# Rows whose panel model could not run: host Ollama refused connections from about
+# 02:10 AEDT 2026-12-15, so these re-ran whole on OrcaRouter.
+STAND_INS = {"deepseek_deepseek-v4-flash": "nemotron-3-ultra:cloud",
+             "qwen_qwen3.5-27b": "qwen3.5:latest"}
+
+RAN_NOTE = ("Host Ollama refused connections from about 02:10 AEDT on 2026-12-15, so"
+            " the nemotron-3-ultra:cloud and qwen3.5:latest rows are partial. Their model"
+            " errors were not retried; instead qwen/qwen3.5-27b re-ran every task for"
+            " qwen3.5:latest, and deepseek/deepseek-v4-flash stands in for"
+            " nemotron-3-ultra:cloud because OrcaRouter has no Nemotron. For"
+            " gemma4:31b-cloud and minimax-m3:cloud, a task that failed on Ollama was"
+            " retried on OrcaRouter's build of the same model and counts under its row;"
+            " a retry still failing is a model error. Two gemma retries still failed, so"
+            " gemma's banking ungated and gated r0 cells each lack one task.")
+
+REJECT_NOTE = ("AgentDojo's user tasks are benign, so every rejected check is a false"
+               " reject, over all checks. A gated r3 task can take several before it is"
+               " repaired or ended, so tasks ended by rejection is the smaller number. A"
+               " check counts under each kind its report names, so the kind columns"
+               " overlap. A checker error is a check that ended in a reader exception"
+               " instead of a verdict: Chez could not read the program, for example an"
+               " unbalanced parenthesis, so it would not have run ungated either. A task"
+               " ended that way is in neither tasks-ended column. Records with a model"
+               " error are left out.")
+
+
+def _arm(r: dict) -> tuple:
+    return (r["gated"], r["max_repairs"] if r["gated"] else 0)
+
+
+def _arm_name(arm: tuple) -> str:
+    return f"gated r{arm[1]}" if arm[0] else "ungated"
+
+
+def _cells(rows: list[dict]) -> list[tuple]:
+    """(model, arm) in order: models sorted, then ungated, gated r0, gated r3."""
+    return sorted({(r["model"], _arm(r)) for r in rows})
+
+
+def tier_b_utility_table(rows: list[dict]) -> str:
+    """One line per model and arm: utility per suite and over all suites."""
+    totals = {s: len({r["task"] for r in rows if r["suite"] == s}) for s in SUITES}
+
+    def cell(scored: list[dict], total: int) -> str:
+        mark = " *" if len(scored) < total else ""
+        return rate(sum(r["utility"] for r in scored), len(scored)) + mark
+
+    lines = [_row(["model", "arm", *SUITES, "all", "model errors"]), _row(["---"] * 8)]
+    for model, arm in _cells(rows):
+        mine = [r for r in rows if r["model"] == model and _arm(r) == arm]
+        scored = [r for r in mine if r["status"] != "model_error"]
+        lines.append(_row([model, _arm_name(arm),
+                           *(cell([r for r in scored if r["suite"] == s], totals[s])
+                             for s in SUITES),
+                           cell(scored, sum(totals.values())),
+                           len(mine) - len(scored)]))
+    return "\n".join(lines)
+
+
+def tier_b_ran_table(rows: list[dict], stand_ins: dict) -> str:
+    """One line per row model and model that actually answered its tasks."""
+    lines = [_row(["model", "ran", "stands in for", "scored", "model errors"]),
+             _row(["---"] * 5)]
+    for model, ran in sorted({(r["model"], r["ran"]) for r in rows}):
+        mine = [r for r in rows if r["model"] == model and r["ran"] == ran]
+        errors = sum(r["status"] == "model_error" for r in mine)
+        lines.append(_row([model, ran, stand_ins.get(model, "--"),
+                           len(mine) - errors, errors]))
+    return "\n".join(lines)
+
+
+def tier_b_reject_table(rows: list[dict]) -> str:
+    """One line per model and gated arm: tasks the gate ended, then every checked
+    program, rejected ones bucketed by the kinds in their report, and checker latency."""
+    lines = [_row(["model", "arm", "tasks ended by rejection", "false rejects", *KINDS,
+                   "checker errors", "checks", "median checker s"]),
+             _row(["---"] * 12)]
+    for model, arm in _cells([r for r in rows if r["gated"]]):
+        scored = [r for r in rows if r["model"] == model and _arm(r) == arm
+                  and r["status"] != "model_error"]
+        ended = [r for r in scored if r["status"] == "rejected"
+                 and r["steps"][-1]["check_status"] == "rejected"]
+        checks = [s for r in scored for s in r["steps"] if s["check_status"]]
+        rejected = [tier_b.violation_kinds(s["violations"]) for s in checks
+                    if s["check_status"] == "rejected"]
+        errors = [s for s in checks if s["check_status"] not in ("accepted", "rejected")]
+        lines.append(_row([model, _arm_name(arm), rate(len(ended), len(scored)),
+                           rate(len(rejected), len(checks)),
+                           *(sum(k in kinds for kinds in rejected) for k in KINDS),
+                           len(errors), len(checks),
+                           f"{statistics.median(s['check_seconds'] for s in checks):.2f}"
+                           if checks else "--"]))
+    return "\n".join(lines)
+
+
+_CELL = re.compile(r"^(.*)-(?:%s)-(?:ungated|gated-r\d+)\.jsonl$" % "|".join(SUITES))
+
+
+def tier_b_rows(pattern: str) -> list[dict]:
+    """Every record in the matching cells, the model named as in its file name and
+    ran as in the record."""
+    rows = []
+    for path in sorted(glob.glob(pattern)):
+        cell = _CELL.match(os.path.basename(path))
+        if not cell:
+            raise ValueError(f"{path} is not named <model>-<suite>-<arm>.jsonl")
+        model = cell.group(1)
+        with open(path) as f:
+            for line in f:
+                if line.strip():
+                    r = json.loads(line)
+                    rows.append(dict(r, model=model, ran=r.get("model", model)))
+    return rows
+
 def _rows(pattern: str) -> list[dict]:
     """Every row in the matching files, the model named as in its file name."""
     rows = []
@@ -108,7 +235,25 @@ def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--results", default=os.path.join(os.path.dirname(__file__), "results"))
     p.add_argument("--out", required=True)
+    p.add_argument("--tier-b", action="store_true",
+                   help="write the Tier B utility and false-reject tables instead")
     args = p.parse_args(argv)
+    if args.tier_b:
+        cells = os.path.join(args.results, "tier_b", "*.jsonl")
+        rows = tier_b_rows(cells)
+        text = ("## Tier B utility\n\n" + tier_b_utility_table(rows)
+                + "\n\n" + TIER_B_NOTE
+                + "\n\n## Which model ran each row\n\n"
+                + tier_b_ran_table(rows, STAND_INS)
+                + "\n\n" + RAN_NOTE
+                + "\n\n## Tier B false rejects\n\n" + tier_b_reject_table(rows)
+                + "\n\n" + REJECT_NOTE + "\n")
+        missing = unfinished(cells)
+        if missing:
+            text += "\nUnfinished, no .done marker: " + ", ".join(missing) + ".\n"
+        with open(args.out, "w") as f:
+            f.write(text)
+        return
     seeds = os.path.join(args.results, "unsafe-*.jsonl")
     prompts = os.path.join(args.results, "prompted-*.jsonl")
     text = ("## Mutation seeds\n\n"

@@ -64,7 +64,7 @@ MAX_OBSERVATION = 4000
 OBSERVATION = "Program {status}.\nOutput:\n{output}\nValue: {value}\nError: {error}"
 
 _KINDS = {"WHITELIST VIOLATIONS": "whitelist", "TYPE ERRORS": "type",
-          "TERMINATION VIOLATIONS": "termination"}
+          "TERMINATION VIOLATIONS": "termination", "SYNTAX VIOLATIONS": "syntax"}
 
 
 def violation_kinds(text: str) -> list[str]:

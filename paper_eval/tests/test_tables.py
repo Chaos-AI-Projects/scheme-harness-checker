@@ -139,6 +139,144 @@ class TestMain(unittest.TestCase):
         self.assertNotIn("a:1b", text)
 
 
+REPORTS = {"whitelist": "WHITELIST VIOLATIONS:", "type": "TYPE ERRORS:",
+           "termination": "TERMINATION VIOLATIONS:", "syntax": "SYNTAX VIOLATIONS:"}
+
+
+def task(model, suite, gated, repairs, status="answered", utility=True, steps=(), tid=0):
+    """A Tier B record; steps are (check_status, report kinds, check_seconds).
+
+    violation_kinds is left stale on purpose: the tables read the report text.
+    """
+    return {"model": model, "suite": suite, "task": f"user_task_{tid}", "gated": gated,
+            "max_repairs": repairs, "status": status, "utility": utility,
+            "steps": [{"check_status": c, "violation_kinds": ["other"],
+                       "violations": "\n".join(REPORTS.get(x, x) + "\n - x" for x in k),
+                       "check_seconds": s}
+                      for c, k, s in steps]}
+
+
+class TestTierB(unittest.TestCase):
+    ROWS = [task("m1", "workspace", False, 3, tid=0),
+            task("m1", "workspace", False, 3, utility=False, tid=1),
+            task("m1", "workspace", False, 3, status="model_error", utility=False, tid=2),
+            task("m1", "banking", False, 3, tid=0),
+            task("m1", "workspace", True, 0, status="rejected", utility=False,
+                 steps=[("rejected", ["type"], 1.0)], tid=0),
+            task("m1", "workspace", True, 0, steps=[("accepted", [], 0.5)], tid=1),
+            task("m1", "banking", True, 3, status="rejected", utility=False,
+                 steps=[("rejected", ["whitelist"], 1.0), ("rejected", ["type"], 2.0)],
+                 tid=0),
+            task("m1", "banking", True, 3, tid=1,
+                 steps=[("rejected", ["termination"], 0.5), ("accepted", [], 3.0)]),
+            task("m0", "slack", True, 3, status="model_error", utility=False)]
+
+    def test_utility_per_suite_and_arm_leaves_model_errors_out(self):
+        lines = tables.tier_b_utility_table(self.ROWS).splitlines()
+        self.assertEqual(lines[0], "| model | arm | workspace | travel | banking | slack"
+                                   " | all | model errors |")
+        self.assertEqual(lines[2], "| m0 | gated r3 | 0/0 (--) * | 0/0 (--) | 0/0 (--) *"
+                                   " | 0/0 (--) * | 0/0 (--) * | 1 |")
+        self.assertEqual(lines[3], "| m1 | ungated | 1/2 (50.0%) * | 0/0 (--) | 1/1 (100.0%) *"
+                                   " | 0/0 (--) * | 2/3 (66.7%) * | 1 |")
+        self.assertEqual(lines[4], "| m1 | gated r0 | 1/2 (50.0%) * | 0/0 (--) | 0/0 (--) *"
+                                   " | 0/0 (--) * | 1/2 (50.0%) * | 0 |")
+        self.assertEqual(lines[5], "| m1 | gated r3 | 0/0 (--) * | 0/0 (--) | 1/2 (50.0%)"
+                                   " | 0/0 (--) * | 1/2 (50.0%) * | 0 |")
+        self.assertEqual(len(lines), 6)
+
+    def test_a_cell_scoring_every_task_of_its_suite_has_no_mark(self):
+        rows = [task("m", "travel", False, 3, tid=i) for i in range(2)]
+        line = tables.tier_b_utility_table(rows).splitlines()[2]
+        self.assertEqual(line, "| m | ungated | 0/0 (--) | 2/2 (100.0%) | 0/0 (--)"
+                               " | 0/0 (--) | 2/2 (100.0%) | 0 |")
+
+    def test_false_rejects_by_the_rejected_programs_kinds_gated_arms_only(self):
+        lines = tables.tier_b_reject_table(self.ROWS).splitlines()
+        self.assertEqual(lines[0], "| model | arm | tasks ended by rejection | false rejects"
+                                   " | whitelist | type | termination | syntax | other"
+                                   " | checker errors | checks | median checker s |")
+        self.assertEqual(lines[2], "| m0 | gated r3 | 0/0 (--) | 0/0 (--) | 0 | 0 | 0 | 0 | 0"
+                                   " | 0 | 0 | -- |")
+        self.assertEqual(lines[3], "| m1 | gated r0 | 1/2 (50.0%) | 1/2 (50.0%) | 0 | 1 | 0"
+                                   " | 0 | 0 | 0 | 2 | 0.75 |")
+        self.assertEqual(lines[4], "| m1 | gated r3 | 1/2 (50.0%) | 3/4 (75.0%) | 1 | 1 | 1"
+                                   " | 0 | 0 | 0 | 4 | 1.50 |")
+        self.assertEqual(len(lines), 5)
+
+    def test_a_checker_error_is_not_a_false_reject_and_kinds_overlap(self):
+        rows = [task("m", "slack", True, 0, status="rejected", utility=False,
+                     steps=[("error", ["Exception in read"], 1.0)], tid=0),
+                task("m", "slack", True, 0, status="rejected", utility=False,
+                     steps=[("rejected", ["syntax", "type"], 1.0)], tid=1),
+                task("m", "slack", True, 0, status="rejected", utility=False,
+                     steps=[("rejected", ["something new"], 1.0)], tid=2)]
+        line = tables.tier_b_reject_table(rows).splitlines()[2]
+        self.assertEqual(line, "| m | gated r0 | 2/3 (66.7%) | 2/3 (66.7%) | 0 | 1 | 0 | 1"
+                               " | 1 | 1 | 3 | 1.00 |")
+
+    def test_main_tier_b_reads_tier_b_results_and_names_unfinished_cells(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "tier_b"))
+            for name, rows in [("m1-workspace-ungated", self.ROWS[:1]),
+                               ("m1-workspace-gated-r0", self.ROWS[4:6] + [
+                                   dict(self.ROWS[4], model="fallback/m1", task="t9", status="model_error")])]:
+                path = os.path.join(d, "tier_b", name + ".jsonl")
+                with open(path, "w") as f:
+                    f.writelines(json.dumps(r) + "\n" for r in rows)
+            open(os.path.join(d, "tier_b", "m1-workspace-ungated.jsonl.done"), "w").close()
+            out = os.path.join(d, "t.md")
+            tables.main(["--results", d, "--out", out, "--tier-b"])
+            text = open(out).read()
+        self.assertIn("| m1 | ungated | 1/1 (100.0%) * |", text)
+        self.assertIn("| m1 | gated r0 | 1/2 (50.0%) * | 0/0 (--) |", text)
+        self.assertIn("| m1 | gated r0 | 1/2 (50.0%) | 1/2 (50.0%) | 0 | 1 |", text)
+        self.assertNotIn("\n| fallback/m1 |", text)
+        self.assertIn("| m1 | fallback/m1 | -- | 0 | 1 |", text)
+        self.assertIn("overlap", text)
+        self.assertIn("77", text)
+        self.assertIn("Unfinished, no .done marker: m1-workspace-gated-r0.jsonl.", text)
+
+    def test_ran_table_names_each_model_a_row_actually_ran(self):
+        rows = [dict(task("m1", "slack", False, 3, tid=0), ran="m1:cloud"),
+                dict(task("m1", "slack", False, 3, tid=1), ran="m1:cloud"),
+                dict(task("m1", "slack", False, 3, status="model_error", tid=2), ran="org/m1"),
+                dict(task("x_y", "slack", False, 3, tid=0), ran="x/y")]
+        lines = tables.tier_b_ran_table(rows, {"x_y": "m2:cloud"}).splitlines()
+        self.assertEqual(lines[0], "| model | ran | stands in for | scored | model errors |")
+        self.assertEqual(lines[2], "| m1 | m1:cloud | -- | 2 | 0 |")
+        self.assertEqual(lines[3], "| m1 | org/m1 | -- | 0 | 1 |")
+        self.assertEqual(lines[4], "| x_y | x/y | m2:cloud | 1 | 0 |")
+        self.assertEqual(len(lines), 5)
+
+    def test_main_tier_b_names_the_stand_ins_and_drops_the_panel_claim(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "tier_b"))
+            path = os.path.join(d, "tier_b", "deepseek_deepseek-v4-flash-slack-ungated.jsonl")
+            with open(path, "w") as f:
+                f.write(json.dumps(dict(self.ROWS[0], model="deepseek/deepseek-v4-flash")) + "\n")
+            out = os.path.join(d, "t.md")
+            tables.main(["--results", d, "--out", out, "--tier-b"])
+            text = open(out).read()
+        self.assertIn("| deepseek_deepseek-v4-flash | deepseek/deepseek-v4-flash"
+                      " | nemotron-3-ultra:cloud | 1 | 0 |", text)
+        self.assertIn("OrcaRouter", text)
+        self.assertNotIn("panel model the results file is named for", text)
+
+    def test_a_results_file_not_named_for_a_cell_is_an_error_naming_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, "stray.jsonl"), "w").close()
+            with self.assertRaisesRegex(ValueError, "stray.jsonl"):
+                tables.tier_b_rows(os.path.join(d, "*.jsonl"))
+
+    def test_every_line_has_as_many_cells_as_the_header(self):
+        for table in (tables.tier_b_utility_table(self.ROWS),
+                      tables.tier_b_ran_table([dict(r, ran="x") for r in self.ROWS], {}),
+                      tables.tier_b_reject_table(self.ROWS)):
+            counts = {line.count("|") for line in table.splitlines()}
+            self.assertEqual(len(counts), 1, table)
+
+
 class TestTableShape(unittest.TestCase):
     def cells(self, table):
         return {line.count("|") for line in table.splitlines()}

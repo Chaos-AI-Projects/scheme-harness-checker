@@ -69,11 +69,50 @@ run tests/cli/cyclic-datum.ss
 check "cyclic datum is rejected, not a crash" "$([ $rc = 1 ]; echo $?)"
 check "cyclic datum is reported" "$(has 'cyclic datum: #0=(f . #0#)')"
 
+# HC-85: let*-values, quasiquote and define-record-type are not whitelisted,
+# so the passes after the whitelist took them apart and raised. The syntax
+# pass rejects some of these; main.ss stops on the rest after the whitelist.
+for f in let-values-non-list let-values-no-bindings \
+         dotted-quasiquote record-uid-clash-fields record-uid-clash-sealed \
+         record-uid-clash-mutable drt-inner-let drt-mut-lambda; do
+  run tests/cli/$f.ss
+  check "$f is rejected, not a crash" "$([ $rc = 1 ]; echo $?)"
+  check "$f is reported" "$(has 'VIOLATIONS:')"
+done
+
+# HC-85: a binding form other than let rebinding a keyword. let-values is
+# whitelisted, so this reaches the shadows check, not the early stop.
+for f in lsv-bind-let lsv-bind-lsv lv-bind-let; do
+  run tests/cli/$f.ss
+  check "$f is rejected, not a crash" "$([ $rc = 1 ]; echo $?)"
+done
+run tests/cli/lv-bind-let.ss
+check "let rebound by let-values is reported as shadowing" "$(has 'let (shadows-keyword)')"
+
 for f in parameter top-level library; do
   run tests/cli/rebound-let-$f.ss
   check "let rebound ($f) then called is rejected, not a crash" "$([ $rc = 1 ]; echo $?)"
   check "let rebound ($f) is reported as shadowing" "$(has 'let (shadows-keyword)')"
 done
+
+# HC-85: Chez syntax bound and then called is a plain call, as on base.
+for f in bound-letstar-values-param bound-predicate-called; do
+  run tests/cli/$f.ss
+  check "$f passes, not a crash" "$([ $rc = 0 ]; echo $?)"
+done
+
+# HC-85: the library body's define does not scope over g in the walker, so
+# let*-values reads as unbound and main.ss stops before the CFA runs.
+run tests/cli/rebound-letstar-values-library.ss
+check "let*-values rebound (library) then called is rejected, not a crash" "$([ $rc = 1 ]; echo $?)"
+check "let*-values rebound (library) is reported" "$(has 'let*-values (unbound)')"
+
+# HC-85: import is Chez syntax the whitelist rejects, but base ran the later
+# passes on it safely, so the early stop must not hide their findings.
+run tests/cli/import-keeps-reports.ss
+check "import still gets the type report" "$(has 'TYPE ERRORS:')"
+check "import still gets the termination report" "$(has 'no-decreasing-arg')"
+check "import program exits 1" "$([ $rc = 1 ]; echo $?)"
 
 for f in define-syntax syntax-rules; do
   run tests/cli/rebound-let-$f.ss

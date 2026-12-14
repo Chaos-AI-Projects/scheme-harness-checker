@@ -12,8 +12,10 @@
 ;;   Pass 3+4: Set operations (pure Scheme, no PEG)
 
 (library (harness-checker peg-walker)
-  (export peg-collect peg-collect-unbound)
+  (export peg-collect peg-collect-unbound chez-syntax?)
   (import (rnrs)
+          (only (chezscheme) top-level-syntax? top-level-bound?
+                scheme-environment)
           (packrat-ext packrat))
 
   ;; ---------------------------------------------------------------
@@ -251,6 +253,13 @@
     '(define lambda let letrec letrec* let* case-lambda do let-values
       case guard parameterize set! quote begin if cond when unless and
       or define-syntax syntax-case syntax-rules else =>))
+
+  ;; A name Chez gives syntax to. top-level-syntax? also holds for a
+  ;; variable such as list.
+  (define (chez-syntax? x)
+    (and (symbol? x)
+         (top-level-syntax? x (scheme-environment))
+         (not (top-level-bound? x (scheme-environment)))))
 
   ;; Unbound identifiers only.
   (define (peg-collect-unbound exprs)

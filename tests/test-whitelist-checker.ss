@@ -3,7 +3,8 @@
 ;;
 ;; Run with: scheme --libdirs ../src --program test-whitelist-checker.ss
 
-(import (rnrs) (harness-checker whitelist-checker))
+(import (rnrs) (harness-checker whitelist-checker)
+        (only (harness-checker peg-walker) chez-syntax?))
 
 (define pass-count 0)
 (define fail-count 0)
@@ -420,6 +421,22 @@
  '(define lambda let letrec letrec* let* case-lambda do let-values
    case guard parameterize set! quote begin if cond when unless and
    or define-syntax syntax-case syntax-rules else =>))
+
+;; HC-85: Chez syntax the walker does not know, bound and then called,
+;; is a plain call. main.ss stops on the syntax only when it is unbound.
+(for-each
+ (lambda (kw)
+   (let ((violations (check-expressions (list (list 'lambda (list kw) (list kw 1))) '())))
+     (assert-violations-empty (string-append "binding and calling " (symbol->string kw) " is accepted")
+                              violations)))
+ '(let*-values quasiquote define-record-type assert time datum prefix parent predicate fields _))
+
+;; Only a symbol can be syntax; a violation id need not be one.
+(assert-equal "a number is not Chez syntax" #f (chez-syntax? 1))
+(assert-equal "a string naming a keyword is not Chez syntax" #f (chez-syntax? "let"))
+
+(let ((violations (check-source "(define (f list) (list 1))" '())))
+  (assert-violations-empty "binding a procedure name is not shadowing" violations))
 
 (assert-equal "collect-unbound still returns the unbound identifiers"
               '(g)

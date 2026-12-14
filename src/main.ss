@@ -23,6 +23,7 @@
         (harness-checker schema-registry)
         (harness-checker type-env-builder)
         (harness-checker syntax-check)
+        (only (harness-checker peg-walker) chez-syntax?)
         (only (chezscheme) print-graph parameterize))
 
 ;; Flags that consume the next argument as their value
@@ -115,14 +116,14 @@
          (newline))
        wl-violations))
 
-    ;; The passes below read a call through a bound keyword as the keyword
-    ;; and raise taking it apart, so stop here (HC-79). The whitelist walker
-    ;; does not enter a macro form, so a keyword bound inside one is never
-    ;; reported as shadowed; stop on the macro form too.
+    ;; The passes below take Chez syntax apart by its grammar, and the
+    ;; syntax pass only checks what the whitelist allows. So stop on any
+    ;; syntax the whitelist rejects or the program binds (HC-79, HC-85).
+    ;; import is exempt: the passes handle it, and stopping would hide
+    ;; their findings from every program that opens with one.
     (when (exists (lambda (v)
-                    (or (eq? (wl-violation-context v) 'shadows-keyword)
-                        (memq (wl-violation-identifier v)
-                              '(define-syntax syntax-case syntax-rules))))
+                    (let ((id (wl-violation-identifier v)))
+                      (and (chez-syntax? id) (not (eq? id 'import)))))
                   wl-violations)
       (display (length wl-violations))
       (display " violation(s) total.") (newline)

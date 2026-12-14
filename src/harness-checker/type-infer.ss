@@ -61,7 +61,7 @@
           ;; Literals
           ((number? expr) type:number)
           ((string? expr) type:string)
-          ((boolean? expr) type:bool)
+          ((boolean? expr) (if expr type:bool type:false))
           ((char? expr) type:char)
           ((null? expr) type:null)
 
@@ -129,16 +129,23 @@
                             type:void)))
                     type:void))
 
-               ;; And/or
+               ;; And/or. A later operand of an and runs only when the earlier
+               ;; ones were true, so a bound symbol used as an operand is
+               ;; narrowed for the rest of the chain (HC-77).
                ((memq head '(and or))
                 (let ((sub-exprs (cdr expr)))
                   (if (null? sub-exprs)
                       type:bool
-                      (let loop ((remaining sub-exprs))
+                      (let loop ((remaining sub-exprs) (env env))
                         (let ((t (infer (car remaining) env)))
                           (if (null? (cdr remaining))
-                              t
-                              (loop (cdr remaining))))))))
+                              (if (and (eq? head 'and) (pair? (cdr sub-exprs)))
+                                  (or-false t)
+                                  t)
+                              (loop (cdr remaining)
+                                    (if (eq? head 'and)
+                                        (narrow-truthy (car remaining) env)
+                                        env))))))))
 
                ;; Case
                ((eq? head 'case)
@@ -162,6 +169,28 @@
 
           ;; Vectors, other literals
           (else type:any)))
+
+      ;; An and of two or more operands returns #f when an earlier one fails,
+      ;; whatever its last operand's type. Any stays Any.
+      (define (or-false t)
+        (if (or (type-any? t) (type-var? t))
+            t
+            (simplify-union
+             (append (if (type-union? t) (type-union-members t) (list t))
+                     (list type:false)))))
+
+      ;; After test is known true, a bound symbol test cannot be #f, so False
+      ;; leaves its union. Bool stays: it may be #t. Any other test looks up
+      ;; as Any and narrows nothing.
+      (define (narrow-truthy test env)
+        (let ((t (env-lookup test env)))
+          (if (type-union? t)
+              (cons (cons test
+                          (simplify-union
+                           (filter (lambda (m) (not (type=? m type:false)))
+                                   (type-union-members t))))
+                    env)
+              env)))
 
       ;; ---------------------------------------------------------------
       ;; Infer type of quoted data

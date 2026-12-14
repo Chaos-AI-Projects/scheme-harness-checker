@@ -2,7 +2,7 @@
 ;; Type signatures for whitelisted Scheme functions.
 ;;
 ;; Type language:
-;;   BaseType  ::= Number | String | Bool | Char | Symbol | Void | Null
+;;   BaseType  ::= Number | String | Bool | False | Char | Symbol | Void | Null
 ;;   Type      ::= BaseType
 ;;               | (Pair Type Type)
 ;;               | (List Type)
@@ -52,7 +52,7 @@
  (exact->inexact . (-> Number Number))
  (inexact->exact . (-> Number Number))
  (number->string . (-> Number String))
- (string->number . (-> String (U Number Bool)))
+ (string->number . (-> String (U Number False)))
 
  ;; Boolean
  (not . (-> Any Bool))
@@ -86,12 +86,12 @@
  (filter . (-> (-> A Bool) (List A) (List A)))
  (fold-left . (-> (-> B A B) B (List A) B))
  (fold-right . (-> (-> A B B) B (List A) B))
- (assoc . (-> Any (List (Pair Any Any)) (U (Pair Any Any) Bool)))
- (assv . (-> Any (List (Pair Any Any)) (U (Pair Any Any) Bool)))
- (assq . (-> Any (List (Pair Any Any)) (U (Pair Any Any) Bool)))
- (member . (-> Any (List Any) (U (List Any) Bool)))
- (memv . (-> Any (List Any) (U (List Any) Bool)))
- (memq . (-> Any (List Any) (U (List Any) Bool)))
+ (assoc . (-> Any (List (Pair Any Any)) (U (Pair Any Any) False)))
+ (assv . (-> Any (List (Pair Any Any)) (U (Pair Any Any) False)))
+ (assq . (-> Any (List (Pair Any Any)) (U (Pair Any Any) False)))
+ (member . (-> Any (List Any) (U (List Any) False)))
+ (memv . (-> Any (List Any) (U (List Any) False)))
+ (memq . (-> Any (List Any) (U (List Any) False)))
 
  ;; Symbols
  (symbol? . (-> Any Bool))
@@ -127,7 +127,7 @@
  (string->list . (-> String (List Char)))
  (list->string . (-> (List Char) String))
  (string-copy . (-> String String))
- (string-contains . (-> String String (U Number Bool)))
+ (string-contains . (-> String String (U Number False)))
  (string-upcase . (-> String String))
  (string-downcase . (-> String String))
 

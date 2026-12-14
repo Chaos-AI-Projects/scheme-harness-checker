@@ -31,7 +31,7 @@
           type->string
           simplify-union
           ;; Well-known types
-          type:number type:string type:bool type:char
+          type:number type:string type:bool type:false type:char
           type:symbol type:void type:null type:any
           ;; Signature loading
           load-type-signatures
@@ -44,7 +44,7 @@
   ;; ---------------------------------------------------------------
   ;; Each type is a vector: #(tag field1 field2 ...)
 
-  ;; Base types: Number, String, Bool, Char, Symbol, Void, Null
+  ;; Base types: Number, String, Bool, False, Char, Symbol, Void, Null
   (define (make-type-base name) (vector 'base name))
   (define (type-base? t) (and (vector? t) (eq? (vector-ref t 0) 'base)))
   (define (type-base-name t) (vector-ref t 1))
@@ -119,6 +119,9 @@
   (define type:number (make-type-base 'Number))
   (define type:string (make-type-base 'String))
   (define type:bool   (make-type-base 'Bool))
+  ;; #f alone. A truthy test removes it from a union; it cannot remove Bool,
+  ;; which may be #t (HC-77).
+  (define type:false  (make-type-base 'False))
   (define type:char   (make-type-base 'Char))
   (define type:symbol (make-type-base 'Symbol))
   (define type:void   (make-type-base 'Void))
@@ -186,6 +189,8 @@
       ((type-any? a) #f)
       ;; Equal types
       ((type=? a b) #t)
+      ;; False is a subtype of Bool
+      ((and (type=? a type:false) (type=? b type:bool)) #t)
       ;; Null is a subtype of any List
       ((and (type-base? a) (eq? (type-base-name a) 'Null) (type-list? b)) #t)
       ;; List covariance
@@ -244,13 +249,16 @@
   ;; Union simplification
   ;; ---------------------------------------------------------------
   (define (simplify-union types)
-    (let ((unique (fold-left
+    (let* ((unique (fold-left
                    (lambda (acc t)
                      (if (exists (lambda (u) (type=? t u)) acc)
                          acc
                          (cons t acc)))
                    '()
-                   types)))
+                   types))
+          (unique (if (exists (lambda (t) (type=? t type:bool)) unique)
+                      (filter (lambda (t) (not (type=? t type:false))) unique)
+                      unique)))
       (cond
         ((null? unique) type:void)
         ((null? (cdr unique)) (car unique))
@@ -314,6 +322,7 @@
          ((Number) type:number)
          ((String) type:string)
          ((Bool) type:bool)
+         ((False) type:false)
          ((Char) type:char)
          ((Symbol) type:symbol)
          ((Void) type:void)

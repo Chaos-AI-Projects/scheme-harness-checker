@@ -122,6 +122,20 @@
 (assert-true "union simplification dedup"
   (type=? (simplify-union (list type:number type:number)) type:number))
 
+;; False is the type of #f alone, so it sits under Bool (HC-77)
+(assert-true "False subtype of Bool"
+  (subtype? type:false type:bool))
+
+(assert-true "Bool not subtype of False"
+  (not (subtype? type:bool type:false)))
+
+(assert-true "union simplification folds False into Bool"
+  (type=? (simplify-union (list type:false type:bool)) type:bool))
+
+(assert-true "union simplification keeps False beside Number"
+  (type=? (simplify-union (list type:number type:false))
+          (make-type-union (list type:number type:false))))
+
 ;; ===================================================================
 ;; Test Group: No Errors on Valid Code
 ;; ===================================================================
@@ -567,6 +581,119 @@
 (let ((result (check-source-types "(+ 1 (do ((i 0 (+ i 1))) ((= i 3))))")))
   (assert-no-errors "do with no result expressions is typed Any"
     (get-type-errors result)))
+
+;; An and narrows a symbol it has tested: later operands see it without Bool
+;; (HC-77, from nemotron-3-ultra-cloud's HumanEval_124_valid_date attempt)
+(let ((result (check-source-types
+               "(define (valid? s) (let ((month (string->number s))) (and month (>= month 1))))")))
+  (assert-no-errors "and narrows (U Number Bool) for later operands"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (valid? s) (do ((i 0 (+ i 1))) ((= i 1) #t) (let ((month (string->number s))) (and month (>= month 1)))))")))
+  (assert-no-errors "and narrows inside a do body"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f s) (let ((m (string->number s))) (and m (> m 0) (< m 13))))")))
+  (assert-no-errors "narrowing holds for every later operand"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f s) (let ((m (string->number s))) (and (>= m 1) m)))")))
+  (assert-has-type-error "an operand before the test is not narrowed" '>=
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f s) (let ((m (string->number s))) (and m (>= m 1)) (>= m 1)))")))
+  (assert-error-count "narrowing does not outlive the and" 1
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f s) (let ((m (string->number s))) (or m (>= m 1))))")))
+  (assert-has-type-error "or does not narrow" '>=
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f s) (let ((m (string->number s))) (and (string? s) (>= m 1))))")))
+  (assert-has-type-error "a test of another expression does not narrow" '>=
+    (get-type-errors result)))
+
+;; Only #f leaves the union: a Bool may be #t, which a truthy test keeps
+(let ((result (check-source-types
+               "(define (f c) (let ((x (if c 1 #t))) (and x (+ x 1))))")))
+  (assert-has-type-error "and keeps a #t branch in the union" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f c) (let ((x (if c 1 (= c 0)))) (and x (+ x 1))))")))
+  (assert-has-type-error "and keeps a predicate's Bool in the union" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f c) (let ((x (if c 1 #f))) (and x (+ x 1))))")))
+  (assert-no-errors "and drops a literal #f branch"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f k al) (let ((p (assoc k al))) (and p (cdr p))))")))
+  (assert-no-errors "and narrows assoc's #f for later operands"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f k al) (let ((p (assoc k al))) (cdr p)))")))
+  (assert-has-type-error "assoc's result is not a pair until tested" 'cdr
+    (get-type-errors result)))
+
+;; An and of two or more operands may itself return #f, narrowed or not
+(let ((result (check-source-types
+               "(define (f s) (let* ((m (string->number s)) (v (and m (>= m 1) m))) (+ v 1)))")))
+  (assert-has-type-error "an and returning its narrowed symbol may still be #f" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f s) (+ (and (string? s) 5) 1))")))
+  (assert-has-type-error "an and's value includes #f" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f s) (let ((m (string->number s))) (+ (and m) 1)))")))
+  (assert-has-type-error "a one-operand and is its operand" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (+ (and 5) 1))")))
+  (assert-no-errors "a one-operand and adds no #f"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f x y) (+ (and x y) 1))")))
+  (assert-no-errors "an and of Any stays Any"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f x) (if (and (number? x) (> x 0)) 1 2)) (define (g x) (filter (lambda (y) (and (number? y) (> y 0))) x))")))
+  (assert-no-errors "a predicate and still types as Bool"
+    (get-type-errors result)))
+
+;; Every #f-or-value builtin narrows the same way, and is rejected untested
+(for-each
+ (lambda (case)
+   (let ((call (car case)) (use (cadr case)) (op (caddr case)))
+     (let ((narrowed (check-source-types
+                      (string-append "(define (f k al) (let ((p " call ")) (and p " use ")))")))
+           (bare (check-source-types
+                  (string-append "(define (f k al) (let ((p " call ")) " use "))"))))
+       (assert-no-errors (string-append "and narrows " call)
+         (get-type-errors narrowed))
+       (assert-has-type-error (string-append call " is not narrowed untested") op
+         (get-type-errors bare)))))
+ '(("(assv k al)" "(cdr p)" cdr)
+   ("(assq k al)" "(cdr p)" cdr)
+   ("(member k al)" "(car p)" car)
+   ("(memv k al)" "(car p)" car)
+   ("(memq k al)" "(car p)" car)
+   ("(string-contains k al)" "(+ p 1)" +)))
 
 ;; Malformed do forms are not the type pass's to reject, and must not crash it
 (define (crashes? source)

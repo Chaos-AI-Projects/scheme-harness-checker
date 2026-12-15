@@ -608,7 +608,17 @@ class TestCheck(unittest.TestCase):
         verdict = tier_a.check_program("(define (f x) (+ x 1)")
         self.assertFalse(verdict["accepted"])
         self.assertEqual(verdict["status"], "error")
-        self.assertIn("Exception in read", verdict["violations"])
+        self.assertIn("READER ERROR:", verdict["violations"])
+
+    def test_reader_report_on_exit_1_is_an_error_not_a_rejection(self):
+        # HC-91: the checker exits 1 on a reader error, like a pass's report.
+        report = "READER ERROR:\n  - Exception in read: x\n1 violation(s) total."
+        with patch.object(tier_a, "_capped",
+                          lambda cmd, timeout, cwd=None: fake_proc(1, report)):
+            self.assertEqual(tier_a.check_program("(f")["status"], "error")
+        with patch.object(tier_a, "_capped",
+                          lambda cmd, timeout, cwd=None: fake_proc(1, "SYNTAX VIOLATIONS:\n")):
+            self.assertEqual(tier_a.check_program("(f)")["status"], "rejected")
 
     def test_checker_crash_is_an_error_not_a_rejection(self):
         with patch.dict("os.environ", {"PACKRAT": "/nonexistent"}):

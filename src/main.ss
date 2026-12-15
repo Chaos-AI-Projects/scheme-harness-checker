@@ -24,7 +24,7 @@
         (harness-checker type-env-builder)
         (harness-checker syntax-check)
         (only (harness-checker peg-walker) chez-syntax?)
-        (only (chezscheme) print-graph parameterize))
+        (only (chezscheme) print-graph parameterize display-condition))
 
 ;; Flags that consume the next argument as their value
 (define flags-with-value '("--termination-depth" "--tool-schemas"))
@@ -97,7 +97,7 @@
            (whitelist-path (cadr positional))
            (signatures-path (if (> (length positional) 2) (caddr positional) #f))
            (source-str (read-source-file source-path))
-           (exprs (read-all-expressions source-str))
+           (exprs (read-or-report source-str))
            ;; Runs first: the passes below assume well-formed forms (HC-71).
            (syntax-errors (report-syntax-errors (check-syntax exprs)))
            (whitelist (load-whitelist whitelist-path))
@@ -276,6 +276,18 @@
     (display " violation(s) total.") (newline)
     (exit 1))
   errors)
+
+;; Read the source, or report the reader's error and exit 1, since no
+;; pass can run on a source that does not read (HC-91).
+(define (read-or-report source-str)
+  (guard (e ((lexical-violation? e)
+             (display "READER ERROR:") (newline)
+             (display "  - ")
+             (display-condition e)
+             (newline)
+             (display "1 violation(s) total.") (newline)
+             (exit 1)))
+    (read-all-expressions source-str)))
 
 ;; Read source file contents as a string
 (define (read-source-file path)

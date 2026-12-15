@@ -288,9 +288,12 @@ def check_program(code: str, whitelist: str = WHITELIST,
         return {"accepted": False, "status": "timeout",
                 "violations": "checker timed out", "seconds": seconds}
     # Exit 1 is the checker's violation report. Anything else non-zero is
-    # Chez raising: unreadable model code, or the checker itself failing.
-    # Neither is a rejection by a pass, so it must not count as a false reject.
+    # Chez raising, the checker itself failing. A reader error exits 1 too
+    # (HC-91), but no pass ran on it. Neither is a rejection by a pass, so it
+    # must not count as a false reject.
     status = {0: "accepted", 1: "rejected"}.get(proc.returncode, "error")
+    if status == "rejected" and proc.stdout.startswith("READER ERROR:"):
+        status = "error"
     return {
         "accepted": status == "accepted",
         "status": status,

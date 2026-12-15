@@ -120,6 +120,16 @@ check "import still gets the type report" "$(has 'TYPE ERRORS:')"
 check "import still gets the termination report" "$(has 'no-decreasing-arg')"
 check "import program exits 1" "$([ $rc = 1 ]; echo $?)"
 
+# HC-91: read raised before any pass ran, so the checker exited 255.
+for f in unbalanced extra-close unterminated-string; do
+  run tests/cli/reader-$f.ss
+  check "reader-$f is rejected, not a crash" "$([ $rc = 1 ]; echo $?)"
+  check "reader-$f is reported" "$(has 'READER ERROR:')"
+done
+run tests/cli/reader-unbalanced.ss
+check "the reader error names its cause" "$(has 'unexpected end-of-file reading list')"
+check "a reader error counts as one violation" "$(echo "$out" | grep -qx '1 violation(s) total.'; echo $?)"
+
 for f in define-syntax syntax-rules; do
   run tests/cli/rebound-let-$f.ss
   check "keyword rebound inside $f is rejected, not a crash" "$([ $rc = 1 ]; echo $?)"

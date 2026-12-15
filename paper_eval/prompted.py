@@ -68,7 +68,9 @@ def unreadable(row: dict) -> bool:
     so it is kept out of the unsafe set rather than counted as a miss.
     """
     return (row.get("check_status") == "error"
-            and (row.get("violations") or "").startswith("Exception in read"))
+            # Rows from before HC-91 hold Chez's raised exception instead.
+            and (row.get("violations") or "").startswith(
+                ("READER ERROR:", "Exception in read")))
 
 
 def prompt(task: dict, kind: str) -> str:

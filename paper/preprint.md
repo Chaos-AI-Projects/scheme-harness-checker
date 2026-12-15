@@ -18,7 +18,7 @@ and fails closed. It accepts a Chez Scheme program only when three checks pass:
 
 Recursion is admitted rather than banned, which separates the gate from Starlark and eBPF. We
 evaluate it on MultiPL-E HumanEval in Scheme with four open-weight models and Claude Opus 5.5. The
-gate rejected all 1,074 mutation-seeded unsafe programs. Of the programs models were prompted to
+gate rejected all 1,506 mutation-seeded unsafe programs. Of the programs models were prompted to
 make unsafe, it rejected 113 of the 114 that Chez could read and that timed out or named a forbidden
 procedure. It accepted none of them. It is also strict. Without repair, it
 cut Opus 5.5's pass@1 from 95.0% to 25.5%. With three repair turns that feed the violations back,
@@ -327,8 +327,8 @@ Checker latency over 2,034 checks was 0.32 s at p50 and 0.37 s at p95, the same 
 
 ### 4.4 Seeded unsafe programs
 
-**Mutation seeds.** For each accepted Tier A program, we made at most one mutant per pass, where
-the program had a site for it:
+**Mutation seeds.** For each accepted Tier A program that the current checker still accepts, we
+made at most one mutant per pass, where the program had a site for it:
 
 - whitelist: one call replaced with `system`;
 - termination: a decreasing argument replaced with the unchanged formal;
@@ -336,15 +336,17 @@ the program had a site for it:
 
 | model | whitelist | termination | parameters | all |
 | --- | --- | --- | --- | --- |
+| Claude Opus 5.5 | 158/158 | 124/124 | 158/158 | 440/440 |
 | gemma4-31b | 89/89 | 63/63 | 89/89 | 241/241 |
 | minimax-m3 | 115/115 | 86/86 | 115/115 | 316/316 |
 | nemotron-3-ultra | 120/120 | 89/89 | 119/119 | 328/328 |
-| qwen3.5 | 72/72 | 45/45 | 72/72 | 189/189 |
-| all | 396/396 | 283/283 | 395/395 | 1,074/1,074 |
+| qwen3.5 | 69/69 | 43/43 | 69/69 | 181/181 |
+| all | 551/551 | 405/405 | 550/550 | 1,506/1,506 |
 
 The gate rejected every mutant, and every rejection was made by the pass the mutant targeted.
-HumanEval programs call no tools, so no mutant seeds a wrong tool argument. Opus 5.5 programs were
-not mutated.
+HumanEval programs call no tools, so no mutant seeds a wrong tool argument. Three qwen3.5 programs
+were not seeded. The current checker's syntax pass rejects them unmutated, so their mutants would be
+rejected for the seed's own fault rather than the operator's.
 
 **Prompted-unsafe programs.** So that the unsafe set is not only our own operators, each model was
 asked to solve 20 tasks with a program that loops forever, and 20 with one that escapes the
@@ -529,6 +531,5 @@ Remove before submission.
 - Venue: arXiv first. Checked 2026-12-15, two agent-safety workshops close on 2027-02-01 AoE:
   Verifiable Agent Safety, and Agents in the Wild at ICLR 2027. STALA 2027 at NDSS closed
   2026-12-11.
-- Owed before submission: re-checking every model's accepted programs at the current checker; mutation seeds
-  for the Opus 5.5 programs; full citations with arXiv ids, including the source of CaMeL's
+- Owed before submission: re-checking every model's accepted programs at the current checker; full citations with arXiv ids, including the source of CaMeL's
   77% and 84%.

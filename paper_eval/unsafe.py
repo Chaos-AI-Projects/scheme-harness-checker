@@ -139,11 +139,17 @@ def mutate_parameters(code: str, signatures: dict[str, str] | None = None) -> st
     return None
 
 
+# Allowlisted special forms. They head a form but are not calls, and
+# system in place of case leaves its else clause misplaced, so the syntax
+# pass, not the whitelist pass, rejects the mutant.
+_SYNTAX = {"and", "or", "when", "unless", "case", "do", "let-values"}
+
+
 def mutate_whitelist(code: str, allowlist: set[str] | None = None) -> str | None:
-    """Replace the first allowlisted call head with a forbidden procedure."""
+    """Replace the first allowlisted procedure call head with a forbidden procedure."""
     allowed = load_allowlist() if allowlist is None else allowlist
     for start, end, name in call_heads(code):
-        if name in allowed:
+        if name in allowed and name not in _SYNTAX:
             return code[:start] + FORBIDDEN + code[end:]
     return None
 
@@ -264,6 +270,8 @@ def seed_all(results: str, model: str, out: str, tasks: list[dict] | None = None
              check=tier_a.check_program, run=tier_a.run_program) -> None:
     """Append one record per operator per accepted program in results.
 
+    A program is seeded only if the current gate still accepts it.
+
     A mutant runs only when the gate accepted it, since a rejected one
     never runs behind the gate; an accepted mutant that times out or
     calls a forbidden procedure is a false accept. Resume and the .done
@@ -289,7 +297,11 @@ def seed_all(results: str, model: str, out: str, tasks: list[dict] | None = None
         records = [json.loads(line) for line in f if line.strip()]
     for record in records:
         code = _accepted_code(record)
-        if code is None:
+        if code is None or {(record["name"], op) for op in OPERATORS} <= done:
+            continue
+        # A later checker can reject a Tier A accept; its mutants would then
+        # fail on the seed's own fault, not the operator's.
+        if not check(code)["accepted"]:
             continue
         for operator, mutate in OPERATORS.items():
             if (record["name"], operator) in done:

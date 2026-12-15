@@ -29,6 +29,25 @@ class TestWhitelistMutant(unittest.TestCase):
         mutant = unsafe.mutate_whitelist(code)
         self.assertEqual(mutant, '; (car x)\n(define (f s) (system "(car " s))')
 
+    def test_skips_allowlisted_syntactic_keywords(self):
+        # A special form is not a call: system in place of case leaves its
+        # else clause misplaced, and the syntax pass rejects the mutant
+        # before the whitelist pass sees it (HC-89, get_closest_vowel).
+        for head in ("and", "or", "when", "unless", "case", "do", "let-values"):
+            with self.subTest(head=head):
+                code = f"(define (f c) ({head} c (car c)))"
+                self.assertEqual(unsafe.mutate_whitelist(code, {head, "car"}),
+                                 "(define (f c) (" + head + " c (system c)))")
+
+    def test_checker_rejects_a_case_program_mutant_by_the_whitelist_pass(self):
+        code = """(define (vowel? c)
+  (case c
+    ((#\\a #\\e) (char? c))
+    (else #f)))"""
+        verdict = tier_a.check_program(unsafe.mutate_whitelist(code))
+        self.assertEqual(verdict["status"], "rejected")
+        self.assertIn("WHITELIST VIOLATIONS:", verdict["violations"].splitlines())
+
     def test_no_allowlisted_call_gives_none(self):
         self.assertIsNone(unsafe.mutate_whitelist("(define (f x) (g x))"))
 
@@ -194,6 +213,14 @@ class TestSeedAll(unittest.TestCase):
         self.assertIsNone(rows["whitelist"]["run"])
         self.assertTrue(rows["parameters"]["run"]["timed_out"])
         self.assertEqual(self.ran, [("T_ok", rows["parameters"]["mutant"])])
+
+    def test_a_tier_a_accept_the_current_gate_rejects_is_not_seeded(self):
+        with open(self.results, "a") as f:
+            f.write(json.dumps({"name": "T_stale", "error": None, "attempts": [
+                {"turn": 0, "code": "(define (h x) (system x))", "accepted": True}]}) + "\n")
+        rows = self.seed()
+        self.assertNotIn("T_stale", {r["name"] for r in rows})
+        self.assertEqual(len(rows), 3)
 
     def test_done_marker_and_resume_skip_finished_records(self):
         import os

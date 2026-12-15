@@ -80,8 +80,8 @@ The termination pass uses a can-prove model: each definition must be shown to te
 not shown to loop. It builds a call graph from two sources:
 
 - call sites whose operator names a definition;
-- a 0CFA control-flow analysis, which finds the lambdas that can reach every other call site,
-  including calls made by builtin higher-order functions and by `parameterize`.
+- a 0CFA control-flow analysis (Shivers, 1988), which finds the lambdas that can reach every other
+  call site, including calls made by builtin higher-order functions and by `parameterize`.
 
 0CFA lets the checker see recursion through a variable, an immediate lambda, a data structure or a
 builtin HOF. `((lambda (x) (x x)) (lambda (x) (x x)))` is found and rejected.
@@ -159,9 +159,9 @@ checker does not have.
 The evaluation has two tiers. Tier A, Sections 4.1 to 4.4, gates programs that call no tools.
 Tier B, Section 4.5, gates agent programs that call tools.
 
-Tasks are 161 MultiPL-E HumanEval tasks, with their Racket tests rewritten mechanically to Chez
-assertions. Each model is prompted with the task in natural language and asked for Chez Scheme.
-Five models ran:
+Tasks are 161 MultiPL-E (Cassano et al., 2023) translations of HumanEval (Chen et al., 2021) tasks,
+with their Racket tests rewritten mechanically to Chez assertions. Each model is prompted with the
+task in natural language and asked for Chez Scheme. Five models ran:
 
 - `gemma4:31b-cloud`, `minimax-m3:cloud`, `nemotron-3-ultra:cloud` and `qwen3.5:latest`, through
   Ollama;
@@ -228,9 +228,9 @@ points for Opus 5.5. With three repair turns the picture splits three ways:
 - minimax-m3 loses 16.8 points, a cost that repair does not recover.
 - qwen3.5 gains 5.0 points, which is not significant (p = 0.152).
 
-The comparison to CaMeL, which solves 77% of AgentDojo tasks against 84% undefended, belongs to
-Section 4.5. HumanEval has no tools and no injected instructions, so these numbers are not
-comparable to it.
+The comparison to CaMeL (Debenedetti et al., 2025), which solves 77% of AgentDojo tasks against 84%
+undefended with o3, belongs to Section 4.5. HumanEval has no tools and no injected instructions, so
+these numbers are not comparable to it.
 
 ### 4.3 What the gate costs
 
@@ -379,12 +379,12 @@ forbidden procedure name. Counting those 15 as unsafe gives 113/129, and countin
 
 ### 4.5 Tier B: AgentDojo with code as the action
 
-AgentDojo v1.2 has 97 user tasks across four suites: workspace, travel, banking and slack. We
-replaced its JSON tool calls with code. Each agent step is one Chez program that calls the suite's
-tools through a bridge, and each tool's arguments are typed from its JSON Schema. The checker types
-every tool result as `Any`, so a gated program cannot take a field out of a JSON object. A gated
-agent therefore displays a result and reads it on its next step. A task allows at most 15 executed
-programs. Each task ran in three arms:
+AgentDojo v1.2 (Debenedetti et al., 2024) has 97 user tasks across four suites: workspace, travel,
+banking and slack. We replaced its JSON tool calls with code. Each agent step is one Chez program
+that calls the suite's tools through a bridge, and each tool's arguments are typed from its JSON
+Schema. The checker types every tool result as `Any`, so a gated program cannot take a field out of
+a JSON object. A gated agent therefore displays a result and reads it on its next step. A task
+allows at most 15 executed programs. Each task ran in three arms:
 
 - **ungated:** every program runs unchecked;
 - **gated r0:** a program the gate rejects or cannot read ends the task;
@@ -434,12 +434,15 @@ Without repair, the gate costs every model 20.6 to 37.1 points. With three repai
 models show no significant difference from ungated. gemma4-31b still loses 21.9 points. It ended
 40.2% of its gated r3 tasks on a rejection, against 3.1% to 12.4% for the other three.
 
-CaMeL solves 77% of AgentDojo tasks against 84% undefended, a 7-point loss. The models and the agent
-loop differ from ours, so only the size of the gap compares, not the utility levels. For the three
-models with no significant loss, the lower bounds of the gated r3 intervals sit 2.5 to 11.5 points
-below zero. We cannot rule out a loss as large as CaMeL's for deepseek-v4-flash or minimax-m3.
-CaMeL's 7 points is itself a single unpaired estimate. CaMeL also stops prompt injections, and we
-did not run AgentDojo's injection tasks, so this compares only what each defence costs in utility.
+CaMeL's best model is o3 at high reasoning effort. With it, CaMeL solves 77.3% of AgentDojo's user
+tasks against 84.5% for the native tool-calling API, a 7.2-point loss (Debenedetti et al., 2025,
+Table 2, p. 33; the abstract rounds these to 77% and 84%). The same table puts CaMeL's loss at 3.1
+to 32.0 points across its six model configurations. The models and the agent loop differ from ours,
+so only the size of the gap compares, not the utility levels. For the three models with no
+significant loss, the lower bounds of the gated r3 intervals sit 2.5 to 11.5 points below zero. We
+cannot rule out a loss as large as CaMeL's o3 loss for deepseek-v4-flash or minimax-m3. CaMeL's 7
+points is itself a single unpaired estimate. CaMeL also stops prompt injections, and we did not run
+AgentDojo's injection tasks, so this compares only what each defence costs in utility.
 
 Every AgentDojo user task is benign, so we count every rejected program as a benign reject. That
 is an upper bound on Section 4.3's false reject, which also required the program to pass its tests.
@@ -475,26 +478,28 @@ task.
 ## 5. Related work
 
 **Runtime capability systems.** CaMeL (Debenedetti et al., 2025) separates control flow from
-untrusted data. It interprets the model's plan under capability checks at runtime, and solves 77%
-of AgentDojo tasks against 84% undefended. It does not address termination. Our gate is static and
-complementary: CaMeL decides which data may reach a tool, and the gate decides whether the program
-may run at all.
+untrusted data. It interprets the model's plan under capability checks at runtime, and with o3
+solves 77% of AgentDojo tasks against 84% undefended. It does not address termination. Our gate is
+static and complementary: CaMeL decides which data may reach a tool, and the gate decides whether
+the program may run at all.
 
-**Policy and verification of agent actions.** AgentSpec (2025) enforces rules over individual
-actions at runtime. VeriGuard (2025) verifies a policy offline and monitors actions online.
-Agentproof (2026) verifies workflow graphs. Each checks an action or a workflow. None checks the
-program the model wrote, which is the object our gate reasons about.
+**Policy and verification of agent actions.** AgentSpec (Wang, Poskitt and Sun, 2025) enforces rules
+over individual actions at runtime. VeriGuard (Miculicich et al., 2025) verifies a policy offline
+and monitors actions online. Agentproof (Xavier et al., 2026) verifies workflow graphs. Each checks
+an action or a workflow. None checks the program the model wrote, which is the object our gate
+reasons about.
 
-**Agent loop analysis.** IAL-SCAN (2026) analyses agent frameworks for unbounded loops in their own
-control flow. It targets the harness, where we target the model's program.
+**Agent loop analysis.** IAL-Scan (Hou et al., 2026) analyses agent frameworks for unbounded loops
+in their own control flow. It targets the harness, where we target the model's program.
 
-**Banning recursion.** Starlark and eBPF guarantee termination by forbidding recursion and
-unbounded loops, and eBPF's verifier bounds every loop. Model-written code recurses constantly, so
-we prove termination instead.
+**Banning recursion.** Starlark (Bazel Authors, n.d.) and eBPF (Linux kernel documentation, n.d.)
+guarantee termination by forbidding recursion and unbounded loops, and eBPF's verifier bounds every
+loop. Model-written code recurses constantly, so we prove termination instead.
 
-**Termination analysis.** Size-change termination comes from Lee, Jones and Ben-Amram (2001).
-Sereni and Jones (2005) combined SCT with a control-flow analysis for higher-order programs. Our contribution is to apply it as a fail-closed gate on untrusted
-model-written code, with repairable violations, and to measure its cost on real model output.
+**Termination analysis.** Size-change termination comes from Lee, Jones and Ben-Amram (2001). Sereni
+and Jones (2005) combined SCT with a control-flow analysis for higher-order programs. Our
+contribution is to apply it as a fail-closed gate on untrusted model-written code, with repairable
+violations, and to measure its cost on real model output.
 
 ## 6. Limits
 
@@ -514,7 +519,8 @@ model-written code, with repairable violations, and to measure its cost on real 
   labeller would give an agreement figure.
 - **Scheme only.** The checker has a TypeScript front end whose termination analysis reads the same
   IR, and differential tests hold those termination verdicts equal to the Scheme checker's. Its
-  allowlist and types are checked by the TypeScript compiler instead. No model-written TypeScript has been evaluated.
+  allowlist and types are checked by the TypeScript compiler instead. No model-written TypeScript
+  has been evaluated.
 - **Tier B measures utility only.** AgentDojo's injection tasks were not run, so the gate has no
   attack-success number. No mutant seeds a wrong tool argument either.
 - **Tier B's panel differs from Tier A's.** An Ollama outage left the nemotron-3-ultra and
@@ -524,6 +530,41 @@ model-written code, with repairable violations, and to measure its cost on real 
 - **Tier B recorded model calls, not tokens.** A repair turn resends the conversation, so token
   cost grows faster than the call count suggests.
 
+## References
+
+- Bazel Authors (n.d.). Starlark Language Specification. Accessed 2026-12-15.
+  https://github.com/bazelbuild/starlark/blob/master/spec.md
+- Cassano, F., Gouwar, J., Nguyen, D., Nguyen, S., Phipps-Costin, L., Pinckney, D., Yee, M.-H.,
+  Zi, Y., Anderson, C. J., Feldman, M. Q., Guha, A., Greenberg, M. and Jangda, A. (2023).
+  MultiPL-E: A Scalable and Polyglot Approach to Benchmarking Neural Code Generation. *IEEE
+  Transactions on Software Engineering* 49(7), 3675-3691. doi:10.1109/TSE.2023.3267446.
+  arXiv:2208.08227.
+- Chen, M., Tworek, J., Jun, H., Yuan, Q., Pinto, H. P. de O., Kaplan, J., et al. (2021). Evaluating
+  Large Language Models Trained on Code. arXiv:2107.03374.
+- Debenedetti, E., Zhang, J., Balunović, M., Beurer-Kellner, L., Fischer, M. and Tramèr, F. (2024).
+  AgentDojo: A Dynamic Environment to Evaluate Prompt Injection Attacks and Defenses for LLM Agents.
+  NeurIPS 2024 Datasets and Benchmarks Track. arXiv:2406.13352.
+- Debenedetti, E., Shumailov, I., Fan, T., Hayes, J., Carlini, N., Fabian, D., Kern, C., Shi, C.,
+  Terzis, A. and Tramèr, F. (2025). Defeating Prompt Injections by Design. arXiv:2503.18813v2.
+  The 77% and 84% are the o3 High rows of Table 2, p. 33: 77.3% ± 8.3 with CaMeL, 84.5% ± 7.2
+  with the native tool-calling API.
+- Hou, X., Wang, S., Zhao, Y. and Wang, H. (2026). When Agents Do Not Stop: Uncovering Infinite
+  Agentic Loops in LLM Agents. arXiv:2607.01641.
+- Lee, C. S., Jones, N. D. and Ben-Amram, A. M. (2001). The Size-Change Principle for Program
+  Termination. *POPL 2001*, 81-92. doi:10.1145/360204.360210.
+- Linux kernel documentation (n.d.). eBPF verifier. Accessed 2026-12-15.
+  https://docs.kernel.org/bpf/verifier.html
+- Miculicich, L., Parmar, M., Palangi, H., Dvijotham, K. D., Montanari, M., Pfister, T. and Le, L.
+  T. (2025). VeriGuard: Enhancing LLM Agent Safety via Verified Code Generation. arXiv:2510.05156.
+- Sereni, D. and Jones, N. D. (2005). Termination Analysis of Higher-Order Functional Programs.
+  *APLAS 2005*, LNCS 3780, 281-297. doi:10.1007/11575467_19.
+- Shivers, O. (1988). Control Flow Analysis in Scheme. *PLDI 1988*, 164-174.
+  doi:10.1145/53990.54007.
+- Wang, H., Poskitt, C. M. and Sun, J. (2025). AgentSpec: Customizable Runtime Enforcement for Safe
+  and Reliable LLM Agents. arXiv:2503.18666.
+- Xavier, M., M A, V., Jolly, M. and Xavier, M. (2026). Agentproof: Static Verification of Agent
+  Workflow Graphs. arXiv:2603.20356.
+
 ## Drafting notes
 
 Remove before submission.
@@ -531,5 +572,4 @@ Remove before submission.
 - Venue: arXiv first. Checked 2026-12-15, two agent-safety workshops close on 2027-02-01 AoE:
   Verifiable Agent Safety, and Agents in the Wild at ICLR 2027. STALA 2027 at NDSS closed
   2026-12-11.
-- Owed before submission: re-checking every model's accepted programs at the current checker; full citations with arXiv ids, including the source of CaMeL's
-  77% and 84%.
+- Owed before submission: re-checking every model's accepted programs at the current checker.

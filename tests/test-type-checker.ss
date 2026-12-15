@@ -941,6 +941,73 @@
     (get-type-errors result)))
 
 ;; ===================================================================
+;; Test Group: a rest formal makes a lambda variadic (HC-93)
+;; ===================================================================
+(display "Test group: lambda rest formals") (newline)
+
+;; From the HC-86 reviewer: the rest formal counted as a required one.
+(let ((result (check-source-types
+               "(define (f) (call-with-values (lambda () (values 1 2)) (lambda (a . b) a)))")))
+  (assert-no-errors "a dotted lambda needs only its fixed formals"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (call-with-values (lambda () (values 1 2)) (lambda args args)))")))
+  (assert-no-errors "a bare-symbol lambda takes any count"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (call-with-values (lambda () (values 1 2)) (lambda (a b . c) a)))")))
+  (assert-has-type-error "a dotted lambda needing two fixed formals is not a (-> Any Any)"
+    'call-with-values (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (call-with-values (lambda () (values 1 2)) (lambda (a b) a)))")))
+  (assert-has-type-error "a fixed lambda of two is not a (-> Any Any)"
+    'call-with-values (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (call-with-values (lambda () (values 1 2)) (lambda () 1)))")))
+  (assert-has-type-error "a fixed lambda of none is not a (-> Any Any)"
+    'call-with-values (get-type-errors result)))
+
+;; From the HC-93 reviewer: a type-var callback slot accepts any return,
+;; for a dotted lambda as for a fixed one.
+(let ((result (check-source-types
+               "(define (f lst) (for-each (lambda (x . r) (+ x 1)) lst))")))
+  (assert-no-errors "a dotted lambda fits a for-each callback"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f lst) (filter (lambda (x . r) (memq x lst)) lst))")))
+  (assert-no-errors "a dotted lambda fits a filter callback"
+    (get-type-errors result)))
+
+;; dynamic-wind discards a thunk's value, and a fixed lambda's is waived
+;; there too, so a bare-symbol thunk passes (HC-93 second review).
+(let ((result (check-source-types
+               "(define (f) (dynamic-wind (lambda r 1) (lambda () 1) (lambda _ #t)))")))
+  (assert-no-errors "a bare-symbol lambda fits a thunk slot whatever it returns"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (dynamic-wind (lambda (a . r) 1) (lambda () 1) (lambda () 1)))")))
+  (assert-has-type-error "a dotted lambda needing one formal is not a thunk"
+    'dynamic-wind (get-type-errors result)))
+
+(assert-true "a variadic fn with min arity 1 is a one-param fn"
+  (subtype? (make-type-fn-variadic type:any type:any 1)
+            (make-type-fn (list type:any) type:any)))
+
+(assert-true "a variadic fn whose params fit but return does not is not a subtype"
+  (not (subtype? (make-type-fn-variadic type:any type:number 0)
+                 (make-type-fn (list type:any) type:string))))
+
+(assert-true "a variadic fn with min arity 2 is not a one-param fn"
+  (not (subtype? (make-type-fn-variadic type:any type:any 2)
+                 (make-type-fn (list type:any) type:any))))
+
+;; ===================================================================
 ;; Summary
 ;; ===================================================================
 (newline)

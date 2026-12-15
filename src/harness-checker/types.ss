@@ -232,11 +232,15 @@
       ((and (type-list? a) (type-pair? b))
        (and (subtype? (type-list-elem a) (type-pair-car b))
             (subtype? a (type-pair-cdr b))))
-      ;; Function subtyping: fn-variadic is subtype of fn when param types match
+      ;; Function subtyping: fn-variadic is subtype of fn when it needs no
+      ;; more args than b takes and, as for a fixed fn below, b's params are
+      ;; all type vars or the param and return types match
       ((and (type-fn-variadic? a) (type-fn? b))
-       (and (for-all (lambda (p) (subtype? (type-fn-variadic-param a) p))
-                     (type-fn-params b))
-            (subtype? (type-fn-variadic-return a) (type-fn-return b))))
+       (and (<= (type-fn-variadic-min-arity a) (length (type-fn-params b)))
+            (or (for-all type-var? (type-fn-params b))
+                (and (for-all (lambda (p) (subtype? (type-fn-variadic-param a) p))
+                              (type-fn-params b))
+                     (subtype? (type-fn-variadic-return a) (type-fn-return b))))))
       ;; Fixed-arity fn is subtype of fn (contravariant params, covariant return)
       ((and (type-fn? a) (type-fn? b))
        (or (for-all type-var? (type-fn-params b))  ;; target has type vars = accept

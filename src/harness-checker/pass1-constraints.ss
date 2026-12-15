@@ -82,13 +82,6 @@
               (hashtable-set! constraints param
                              (cons (cons type source) existing))))
 
-          ;; Symbols a formals list binds: proper, dotted or a bare symbol.
-          (define (formals-vars formals)
-            (cond
-              ((symbol? formals) (list formals))
-              ((pair? formals) (cons (car formals) (formals-vars (cdr formals))))
-              (else '())))
-
           ;; Walk expression looking for applications of known functions
           ;; where a parameter is used as an argument.
           ;; active-params: the currently visible (unshadowed) parameter set
@@ -175,7 +168,7 @@
                              (when (pair? body-params)
                                (for-each (lambda (e) (scan e body-params)) (cdr rest)))
                              (let* ((b (car bindings))
-                                    (bound (formals-vars (car b)))
+                                    (bound (extract-params (car b)))
                                     (unbound (lambda (ps)
                                                (filter (lambda (p) (not (memq p bound))) ps))))
                                (when (pair? (cdr b))

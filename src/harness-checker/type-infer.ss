@@ -263,7 +263,11 @@
           ;; Infer body in new env
           (let ((return-type
                  (scoped-log params (lambda () (infer-body body new-env)))))
-            (make-type-fn (map (lambda (_) type:any) params) return-type))))
+            ;; A rest formal makes the lambda variadic over its fixed formals (HC-93)
+            (if (list? formals)
+                (make-type-fn (map (lambda (_) type:any) params) return-type)
+                (make-type-fn-variadic type:any return-type
+                                       (fixed-formal-count formals))))))
 
       ;; ---------------------------------------------------------------
       ;; Define
@@ -723,6 +727,12 @@
                   (begin
                     (infer (car remaining) env)
                     (loop (cdr remaining)))))))
+
+      ;; Number of formals before a rest formal
+      (define (fixed-formal-count formals)
+        (if (pair? formals)
+            (+ 1 (fixed-formal-count (cdr formals)))
+            0))
 
       ;; Extract parameter symbols from formals
       (define (extract-params formals)

@@ -131,6 +131,24 @@ test("baseCaseTest", () => {
   }
 });
 
+test("baseCaseTest: an or with a base-case disjunct, and null? of a cdr path (HC-94)", () => {
+  for (const t of ["(or (null? n) (= m 0))", "(or (eq? m 'x) (zero? n))", "(null? (cdr n))", "(null? (cddr n))", "(null? (cdr (cdddr n)))"]) {
+    assert.ok(baseCaseTest(readOne(t), vars), t);
+  }
+  for (const t of ["(or)", "(or (eq? m 'x) (null? m))", "(or (null? n) . x)", "(null? (cdr m))", "(null? (car n))", "(null? (cdr n n))", "(null? (cdr))"]) {
+    assert.ok(!baseCaseTest(readOne(t), vars), t);
+  }
+});
+
+test("hasBaseCase: a base-case test that itself recurses is no base case (HC-94)", () => {
+  const loop = readOne("loop");
+  assert.ok(hasBaseCase(readAll("(if (or (null? n) (null? (cdr n))) 0 (loop (cdr n)))"), loop, vars));
+  assert.ok(!hasBaseCase(readAll("(if (or (loop (cdr n)) (null? n)) 0 1)"), loop, vars));
+  assert.ok(!hasBaseCase(readAll("(cond ((or (loop (cdr n)) (null? n)) 0))"), loop, vars));
+  assert.ok(!hasBaseCase(readAll("(cond ((foo) 0) (else (loop (cdr n))))"), loop, vars));
+  assert.ok(hasBaseCase(readAll("(cond ((foo) (loop (cdr n))) (else 0))"), loop, vars));
+});
+
 test("negatedBaseCaseTest", () => {
   for (const t of ["(pair? n)", "(not (zero? n))", "(> n 0)", "(positive? n)"]) assert.ok(negatedBaseCaseTest(readOne(t), vars), t);
   for (const t of ["(pair? n m)", "(not (pair? n))", "(> n n)", "(foo n)"]) assert.ok(!negatedBaseCaseTest(readOne(t), vars), t);

@@ -104,7 +104,22 @@ test("sccHasBaseCase: a cycle avoiding every based member fails", () => {
   assert.equal(sccHasBaseCase(ok, [sym("a"), sym("b")], buildCallGraph(ok)), true);
 });
 
+test("sccHasBaseCase: a cond test that calls a member is no base case (HC-94)", () => {
+  const exprs = readAll("(define (ev? l) (cond ((or (od? (cdr l)) (null? l)) #t))) (define (od? l) (cond ((or (ev? (cdr l)) (null? l)) #f)))");
+  assert.equal(sccHasBaseCase(exprs, [sym("ev?"), sym("od?")], buildCallGraph(exprs)), false);
+});
+
 test("sccHasBaseCase: an if test that calls a member is no base case", () => {
   const exprs = readAll("(define (a n) (if (= n (b 1)) 0 (b (- n 1)))) (define (b n) (a (- n 1)))");
   assert.equal(sccHasBaseCase(exprs, [sym("a"), sym("b")], buildCallGraph(exprs)), false);
+});
+
+test("sccHasBaseCase: a cond else clause that calls no member is a base case", () => {
+  const exprs = readAll("(define (a n) (cond ((> n 0) (b (- n 1))) (else 0))) (define (b n) (a (- n 1)))");
+  assert.equal(sccHasBaseCase(exprs, [sym("a"), sym("b")], buildCallGraph(exprs)), true);
+});
+
+test("sccHasBaseCase: a cond base-case test clause that calls no member is a base case", () => {
+  const exprs = readAll("(define (a n) (cond ((<= n 0) 0) (else (b (- n 1))))) (define (b n) (a (- n 1)))");
+  assert.equal(sccHasBaseCase(exprs, [sym("a"), sym("b")], buildCallGraph(exprs)), true);
 });

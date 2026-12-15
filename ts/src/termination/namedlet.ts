@@ -2,7 +2,7 @@
 // progress on its loop variables, judged as Phase 5 judges a directly recursive definition, and must
 // have a branch that does not recurse.
 
-import { car, caddr, cadr, cdr, cddr, cdddr, elements, isList, isPair, isSym, sym, type Datum, type Sym } from "../sexp.ts";
+import { car, caddr, cadr, cdr, cddr, cdddr, elements, isList, isNull, isPair, isSym, sym, type Datum, type Sym } from "../sexp.ts";
 import { properPrefix } from "./callgraph.ts";
 import { containsCall, equalityStopHint, exprReferencesAny, lowerPassTest } from "./guards.ts";
 import { sccSizeChange } from "./sizechange.ts";
@@ -19,6 +19,10 @@ const S = {
   unless: sym("unless"),
   else: sym("else"),
   not: sym("not"),
+  or: sym("or"),
+  cdr: sym("cdr"),
+  cddr: sym("cddr"),
+  cdddr: sym("cdddr"),
   pair: sym("pair?"),
   null: sym("null?"),
   zero: sym("zero?"),
@@ -29,9 +33,18 @@ const S = {
   ge: sym(">="),
 };
 
+/** A loop variable, or cdr, cddr or cdddr applied to one, however nested (HC-94). */
+function cdrPathOfVar(e: Datum, vars: readonly Datum[]): boolean {
+  if (isSym(e)) return vars.includes(e);
+  const h = isPair(e) ? car(e) : null;
+  if ((h === S.cdr || h === S.cddr || h === S.cdddr) && isPair(cdr(e)) && isNull(cddr(e))) return cdrPathOfVar(cadr(e), vars);
+  return false;
+}
+
 /**
  * termination.ss:1280 base-case-test?: a test whose truth ends the recursion on one of vars.
- * (= v N) either way round, (zero? v), (null? v), (not (pair? v)), and (< v N), (<= v N),
+ * (= v N) either way round, (zero? v), (null? v) or of a cdr path of v, (or T ...) with a
+ * base-case disjunct (HC-94), (not (pair? v)), and (< v N), (<= v N),
  * (> v N), (>= v N) and the mirrors of the first two, where v is in vars and N is not. The
  * Scheme's type-env argument is accepted there but never read.
  */
@@ -39,7 +52,9 @@ export function baseCaseTest(expr: Datum, vars: readonly Datum[]): boolean {
   if (!isPair(expr)) return false;
   const head = car(expr);
   const rest = cdr(expr);
-  if (head === S.zero || head === S.null) return isPair(rest) && vars.includes(car(rest));
+  if (head === S.zero) return isPair(rest) && vars.includes(car(rest));
+  if (head === S.null) return isPair(rest) && cdrPathOfVar(car(rest), vars);
+  if (head === S.or) return isList(rest) && elements(rest).some((t) => baseCaseTest(t, vars));
   if (head === S.not) {
     const t = isPair(rest) ? car(rest) : null;
     return t !== null && isPair(t) && car(t) === S.pair && isPair(cdr(t)) && vars.includes(cadr(t));
@@ -95,7 +110,7 @@ export function hasBaseCaseBy(bodyExprs: readonly Datum[], vars: readonly Datum[
       const test = cadr(expr);
       const consequent = caddr(expr);
       const alternative = isPair(cdddr(expr)) ? car(cdddr(expr)) : null;
-      if (baseCaseTest(test, vars) && !calls(consequent)) found = true;
+      if (baseCaseTest(test, vars) && !calls(test) && !calls(consequent)) found = true;
       if (negatedBaseCaseTest(test, vars) && !calls(test) && !(alternative !== null && calls(alternative))) found = true;
       walk(consequent);
       if (alternative !== null) walk(alternative);
@@ -104,7 +119,7 @@ export function hasBaseCaseBy(bodyExprs: readonly Datum[], vars: readonly Datum[
         if (!isPair(clause) || !isPair(cdr(clause))) continue;
         const test = car(clause);
         const body = cdr(clause);
-        if ((baseCaseTest(test, vars) || test === S.else) && !calls(body)) found = true;
+        if ((baseCaseTest(test, vars) || test === S.else) && !calls(test) && !calls(body)) found = true;
         properPrefix(body).forEach(walk);
       }
       const test = condFallThroughTest(expr);

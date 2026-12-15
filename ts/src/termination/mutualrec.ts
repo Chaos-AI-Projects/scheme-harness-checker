@@ -87,7 +87,7 @@ export function sccHasBaseCase(exprs: readonly Datum[], members: readonly Sym[],
       for (const clause of properPrefix(cdr(expr))) {
         if (!isPair(clause) || !isPair(cdr(clause))) continue;
         const body = cdr(clause);
-        if ((car(clause) === S.else || baseCaseTest(car(clause), vars)) && !calls(body)) found = true;
+        if ((car(clause) === S.else || baseCaseTest(car(clause), vars)) && !calls(car(clause)) && !calls(body)) found = true;
         properPrefix(body).forEach(walk);
       }
       const test = condFallThroughTest(expr);

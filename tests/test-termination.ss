@@ -2662,6 +2662,77 @@
   (check-source-termination "(do ((l '(1 2) (list-tail l 1))) ((null? l) 0))"))
 
 ;; ============================================================
+;; HC-94: an (or ...) test or a (null? (cdr v)) test is a base case
+;; ============================================================
+(display "=== HC-94: or and cdr-path base cases ===") (newline)
+
+;; HC-88 sample id 33: take guarded by (or (null? lst) (= n 0))
+(assert-no-violations "hc-94 or of two base-case tests: accepted"
+  (check-source-termination
+    "(define (take lst n) (if (or (null? lst) (= n 0)) '() (cons (car lst) (take (cdr lst) (- n 1)))))"))
+;; HC-88 sample id 10: (or (null? lst) (null? (cdr lst)))
+(assert-no-violations "hc-94 named let stopping at length 0 or 1: accepted"
+  (check-source-termination
+    "(define (f l) (let loop ((lst l)) (if (or (null? lst) (null? (cdr lst))) #t (if (<= (car lst) (cadr lst)) (loop (cdr lst)) #f))))"))
+;; HC-88 sample id 18: last, guarded by (null? (cdr lst)) alone
+(assert-no-violations "hc-94 (null? (cdr lst)) alone: accepted"
+  (check-source-termination
+    "(define (last lst) (if (null? (cdr lst)) lst (last (cdr lst))))"))
+(assert-no-violations "hc-94 (null? (cddr lst)) in a cond: accepted"
+  (check-source-termination
+    "(define (g lst) (cond ((null? (cddr lst)) lst) (else (g (cdr lst)))))"))
+;; Only one disjunct need be a base-case test, but one must be.
+(assert-no-violations "hc-94 or with one base-case disjunct: accepted"
+  (check-source-termination
+    "(define (h lst x) (if (or (eq? x 'stop) (null? lst)) 0 (h (cdr lst) x)))"))
+(let ((violations (check-source-termination
+                    "(define (h lst x) (if (or (eq? x 'stop) (eq? x 'halt)) 0 (h (cdr lst) x)))")))
+  (assert-violation-count "hc-94 or with no base-case disjunct: still rejected" 1 violations)
+  (assert-equal "hc-94 or with no base-case disjunct: kind" 'no-base-case
+    (termination-violation-kind (car violations))))
+;; (cdr v) of a free variable, not a formal, is no base case.
+(let ((violations (check-source-termination
+                    "(define (k lst) (if (null? (cdr other)) 0 (k (cdr lst))))")))
+  (assert-violation-count "hc-94 (null? (cdr non-var)): still rejected" 1 violations)
+  (assert-equal "hc-94 (null? (cdr non-var)): kind" 'no-base-case
+    (termination-violation-kind (car violations))))
+;; HC-88 sample id 48: halves steps fast by cddr and stops at length 0 or 1.
+(assert-no-violations "hc-94 halves loop stepping by cddr: accepted"
+  (check-source-termination
+    "(define (halves lst) (let loop ((slow lst) (fast lst) (left '())) (if (or (null? fast) (null? (cdr fast))) (values (reverse left) slow) (loop (cdr slow) (cddr fast) (cons (car slow) left)))))"))
+;; A (not (or ...)) test: its false branch is the or being true.
+(assert-no-violations "hc-94 (not (or ...)) guard: accepted"
+  (check-source-termination
+    "(define (p lst n) (if (not (or (null? lst) (= n 0))) (p (cdr lst) (- n 1)) 0))"))
+;; Mutual recursion stopping on an or guard.
+(assert-no-violations "hc-94 mutual recursion with an or guard: accepted"
+  (check-source-termination
+    "(define (ev? l) (if (or (null? l) (null? (cdr l))) #t (od? (cdr l)))) (define (od? l) (if (null? l) #f (ev? (cdr l))))"))
+;; A base-case disjunct after a recursive call in the same test is no base case.
+(let ((violations (check-source-termination
+                    "(define (g l) (if (or (g (cdr l)) (null? l)) 0 1))")))
+  (assert-violation-count "hc-94 if test that recurses: still rejected" 1 violations)
+  (assert-equal "hc-94 if test that recurses: kind" 'no-base-case
+    (termination-violation-kind (car violations))))
+;; The same in a mutual-recursion group: the cond test calls the other member.
+(let ((violations (check-source-termination
+                    "(define (ev? l) (cond ((or (od? (cdr l)) (null? l)) #t))) (define (od? l) (cond ((or (ev? (cdr l)) (null? l)) #f)))")))
+  (assert-violation-count "hc-94 mutual cond test that recurses: still rejected" 2 violations)
+  (assert-equal "hc-94 mutual cond test that recurses: kind" 'no-base-case
+    (termination-violation-kind (car violations))))
+(let ((violations (check-source-termination
+                    "(define (g l) (cond ((or (g (cdr l)) (null? l)) 0)))")))
+  (assert-violation-count "hc-94 cond test that recurses: still rejected" 1 violations)
+  (assert-equal "hc-94 cond test that recurses: kind" 'no-base-case
+    (termination-violation-kind (car violations))))
+;; (car v) is not a cdr path.
+(let ((violations (check-source-termination
+                    "(define (m lst) (if (null? (car lst)) 0 (m (cdr lst))))")))
+  (assert-violation-count "hc-94 (null? (car lst)): still rejected" 1 violations)
+  (assert-equal "hc-94 (null? (car lst)): kind" 'no-base-case
+    (termination-violation-kind (car violations))))
+
+;; ============================================================
 ;; Results
 ;; ============================================================
 (newline)

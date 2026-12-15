@@ -1334,10 +1334,16 @@
                    (pair? (cddr expr))
                    (memq (cadr expr) vars)
                    (not (memq (caddr expr) vars)))
-              ;; (null? var)
+              ;; (null? var), or (null? (cdr var)) and the like: a list that
+              ;; shrinks by cdr reaches a short tail before it reaches '() (HC-94)
               (and (eq? (car expr) 'null?)
                    (pair? (cdr expr))
-                   (and (memq (cadr expr) vars) #t))
+                   (cdr-path-of-var? (cadr expr) vars))
+              ;; (or T ...) holds whenever any disjunct does (HC-94)
+              (and (eq? (car expr) 'or)
+                   (list? (cdr expr))
+                   (exists (lambda (t) (base-case-test? t vars type-env))
+                           (cdr expr)))
               ;; (not (pair? var))
               (and (eq? (car expr) 'not)
                    (pair? (cdr expr))
@@ -1346,6 +1352,16 @@
                    (pair? (cdadr expr))
                    (memq (cadadr expr) vars)
                    #t))))))
+
+  ;; A loop variable, or cdr, cddr or cdddr applied to one, however nested.
+  (define (cdr-path-of-var? e vars)
+    (cond ((symbol? e) (and (memq e vars) #t))
+          ((and (pair? e)
+                (memq (car e) '(cdr cddr cdddr))
+                (pair? (cdr e))
+                (null? (cddr e)))
+           (cdr-path-of-var? (cadr e) vars))
+          (else #f)))
 
   ;; A test whose FALSE branch is a base case: (pair? var), (not T)
   ;; where T is a base-case test, or a test such as (> var 0) that keeps
@@ -1488,7 +1504,9 @@
                           (consequent (caddr expr))
                           (alternative (if (pair? (cdddr expr)) (cadddr expr) #f)))
                       ;; Check if test is a base-case test and consequent doesn't recurse
+                      ;; and the test itself doesn't, as (or (f ...) (null? x)) would (HC-94)
                       (when (and (base-case-test? test vars type-env)
+                                 (not (calls? test))
                                  (not (calls? consequent)))
                         (set! found #t))
                       ;; Or the test negates a base-case test and the
@@ -1512,6 +1530,7 @@
                               (body (cdr clause)))
                           (when (and (or (base-case-test? test vars type-env)
                                          (eq? test 'else))
+                                     (not (calls? test))
                                      (not (calls? body)))
                             (set! found #t))
                           ;; Recurse into clause bodies
@@ -2640,6 +2659,7 @@
                        (let ((body (cdr clause)))
                          (when (and (or (eq? (car clause) 'else)
                                         (base-case-test? (car clause) vars))
+                                    (not (contains-scc-call? (car clause)))
                                     (not (contains-scc-call? body)))
                            (set! found #t))
                          (for-each-sub walk body))))

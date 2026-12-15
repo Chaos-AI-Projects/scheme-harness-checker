@@ -9,26 +9,26 @@ logs.
 
 An agent that answers by writing a program hands that program to an interpreter, and nothing
 inspects the program first. We present harness-checker, a static gate that runs before execution
-and fails closed. It accepts a Chez Scheme program only when three checks pass:
+and fails closed. Unlike Starlark and eBPF, it admits recursion rather than banning it. It accepts
+a Chez Scheme program only when three checks pass:
 
 - every called procedure is on an allowlist;
 - every argument to a builtin or a tool matches its declared type, with tool types read from JSON
   Schema;
 - every recursion is proven to terminate by size-change termination over a 0CFA call graph.
 
-Recursion is admitted rather than banned, which separates the gate from Starlark and eBPF. We
-evaluate it on MultiPL-E HumanEval in Scheme with four open-weight models and Claude Opus 5.5. The
-gate rejected all 1,506 mutation-seeded unsafe programs. Of the programs models were prompted to
+We evaluate it on MultiPL-E HumanEval in Scheme with four open-weight models and Claude Opus 5.5.
+The gate rejected all 1,506 mutation-seeded unsafe programs. Of the programs models were prompted to
 make unsafe, it rejected 113 of the 114 that Chez could read and that timed out or named a forbidden
-procedure. It accepted none of them. It is also strict. Without repair, it
-cut Opus 5.5's pass@1 from 95.0% to 25.5%. With three repair turns that feed the violations back,
-Opus 5.5 reached 93.8%, and the paired gap of -1.2 points is not significant (95% CI [-5.2, +2.8],
-McNemar p = 0.754). The cost of the gate is repair turns rather than solved tasks for that model,
-but not for every model. A median check takes 0.32 s. On AgentDojo's 97 user tasks, with each
-agent step written as one Scheme program, we ran four open-weight models, two of them standing in
-for panel models an outage stopped. Three repair turns left three of the four with no significant
-utility loss. Their gaps ran from -2.1 to +3.1 points. The fourth, gemma4-31b, lost
-21.9 points.
+procedure. It accepted none of them. It is also strict. Without the gate, Opus 5.5's first program
+passed the tests on 95.0% of tasks. Requiring that first program to pass the gate as well cut this
+to 25.5%. With three repair turns that feed the violations back, Opus 5.5 reached 93.8%, and the
+paired gap of -1.2 points is not significant (95% CI [-5.2, +2.8], McNemar p = 0.754). The cost of
+the gate is repair turns rather than solved tasks for that model, but not for every model. A median
+check takes 0.32 s. On AgentDojo's 97 user tasks, with each agent step written as one Scheme
+program, we ran four open-weight models, two of them standing in for panel models an outage stopped.
+Three repair turns left three of the four with no significant utility loss. Their gaps ran from -2.1
+to +3.1 points. The fourth, gemma4-31b, lost 21.9 points.
 
 ## 1. Problem
 
@@ -47,8 +47,8 @@ needs three properties of one gate:
 - **Actionable.** Each violation names the call, the argument or the loop at fault, so a repair turn
   has something to act on.
 
-The questions a reader asks first are how often the gate rejects a correct program, and how many
-tasks a model stops solving when its code is gated. Section 4 answers both on HumanEval.
+Two costs decide whether such a gate is usable: how often it rejects a correct program, and how
+many tasks a model stops solving when its code is gated. Section 4 measures both on HumanEval.
 
 ## 2. Design
 
@@ -74,6 +74,13 @@ vectors, records, unions, functions and type variables. Builtin signatures come 
 Tool signatures come from the tool's JSON Schema, so a tool called with a string where its schema
 declares an integer is rejected before the call.
 
+The type system is not Hindley-Milner. Nothing is unified across definitions and nothing is
+generalised. A type variable in a builtin signature matches any argument rather than being solved
+for. Checks use subtyping: `#f` is a boolean, the empty list is every list type, and every type is
+a subtype of the top type `Any`. `Any` also acts as the dynamic type of gradual typing. An
+argument typed `Any` is accepted wherever a type is expected, so a value typed `Any` goes
+unchecked downstream.
+
 ### 2.3 Termination
 
 The termination pass uses a can-prove model: each definition must be shown to terminate, not merely
@@ -91,6 +98,9 @@ Jones and Ben-Amram, 2001). Every call in the component gets a graph recording w
 no larger, or strictly smaller, than the caller's formals. The component is accepted when every
 idempotent graph in the composition closure has a strict self-arc. This admits recursion through a
 user-written map and arguments that swap but shrink every second call.
+
+The pass proves that a program stops, not how soon. Section 6 lists what that leaves to the
+harness.
 
 Descent must be well-founded and guarded:
 
@@ -405,7 +415,8 @@ A panel:
 - `qwen/qwen3.5-27b` re-ran every task through OrcaRouter in place of `qwen3.5:latest`.
 - `deepseek/deepseek-v4-flash` stands in for `nemotron-3-ultra:cloud`, because OrcaRouter has no
   Nemotron.
-- Claude Opus 5.5 was not run on Tier B.
+- Claude Opus 5.5 was not run on Tier B. The runs were planned for the open-weight panel, with
+  frontier-model rows to follow once a paid API key arrived. They were not run after it did.
 
 The partial `nemotron-3-ultra:cloud` and `qwen3.5:latest` runs are in the results file and left out
 here. Neither scored more than 3 tasks in its gated r3 arm.
@@ -506,6 +517,10 @@ violations, and to measure its cost on real model output.
 - **Termination ground truth is a timeout.** Unsafe-by-looping means the program ran past its limit.
   A slow correct program is labelled unsafe, and a loop that ran out of memory before the timeout is
   labelled safe. The prompted-loop set therefore undercounts loops by an unknown number.
+- **Termination is not a resource bound.** A function that calls itself three times on `(- n 1)`
+  passes, and takes 3^n calls. Non-tail recursion over a list of length n nests n frames, which
+  Chez keeps on the heap. Both programs terminate, so the gate accepts them. The harness still needs
+  a timeout and a memory cap around every program it runs.
 - **The mutation operators are narrow.** The whitelist mutant always inserts `system`, and the
   termination mutant always replaces a decreasing argument with the unchanged formal. A 100% rate
   against them does not show the gate catches every escape or every non-terminating shape.
@@ -524,9 +539,9 @@ violations, and to measure its cost on real model output.
 - **Tier B measures utility only.** AgentDojo's injection tasks were not run, so the gate has no
   attack-success number. No mutant seeds a wrong tool argument either.
 - **Tier B's panel differs from Tier A's.** An Ollama outage left the nemotron-3-ultra and
-  qwen3.5 runs partial. deepseek-v4-flash and qwen3.5-27b stand in for them, and Opus 5.5 did not
-  run. Each arm is a separate run, so the paired test counts run-to-run variation as well as the
-  gate.
+  qwen3.5 runs partial. deepseek-v4-flash and qwen3.5-27b stand in for them. Separately, Opus 5.5
+  was never scheduled for Tier B, as Section 4.5 explains. Each arm is a separate run, so the
+  paired test counts run-to-run variation as well as the gate.
 - **Tier B recorded model calls, not tokens.** A repair turn resends the conversation, so token
   cost grows faster than the call count suggests.
 

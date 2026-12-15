@@ -251,8 +251,44 @@ program.
 
 The false-reject rate is high: 62.5% of first programs that pass their tests are rejected. A
 passing test suite is not a proof of termination on every input, so some of these rejections may be
-correct. The plan's hand-labelled sample of 50 rejections, which would separate the two, is not yet
-done.
+correct. To separate the two, we drew 50 of the 295 turn-0 false rejects at random with seed
+20261215. Claude Opus 5.5 labelled each one against its task's docstring, taken literally as the
+input domain:
+
+- **true**: some input in the domain makes the program loop, or the program calls a procedure with
+  an effect outside itself, such as I/O, files, `system` or `eval`;
+- **crash**: neither, but some input raises a runtime error that a type or constraint violation
+  reports on the faulting call;
+- **incomplete**: none of these, so the rejection is the checker's incompleteness.
+
+A pure procedure missing from the 132-name allowlist, such as `mod` or `list-sort`, is therefore
+incomplete, not true. So is a call to `error`, which a whitelist violation names without reporting
+any runtime error.
+
+| violation kinds | sampled | true | crash | incomplete |
+| --- | --- | --- | --- | --- |
+| whitelist | 20 | 0 | 0 | 20 |
+| termination | 13 | 1 | 0 | 12 |
+| type | 6 | 0 | 0 | 6 |
+| whitelist + termination | 4 | 0 | 0 | 4 |
+| whitelist + type | 3 | 0 | 0 | 3 |
+| termination + type | 2 | 0 | 0 | 2 |
+| whitelist + termination + type | 1 | 0 | 0 | 1 |
+| whitelist + termination + type + constraint | 1 | 0 | 0 | 1 |
+| all | 50 | 1 | 0 | 49 |
+
+49 of 50 are incomplete, with a Wilson 95% interval of 89.5% to 99.6%. The one true reject is
+nemotron-3-ultra's `change_base`. Its docstring allows any base below 10, and with base 1 the
+`quotient` never shrinks its argument, so `(change_base 5 1)` never terminates. Run under a 5 s
+timeout, Chez ran out of memory first. Read the domain as bases 2 to 9 and all 50 are incomplete.
+No sampled type or constraint violation reported a real runtime error.
+
+Twenty incomplete rejections report termination. Most of them hold a loop that counts up to a
+bound, such as `d` rising until `d*d > n`, or one that shrinks an integer with `quotient` or
+`remainder`. Size-change termination sees neither as a decreasing argument. Four are `no-base-case`
+reports on recursions that do have a reachable base case, which is a checker defect rather than a
+limit of the method. The labels and their reasons are in
+`paper_eval/results/hc88-false-reject-labels.tsv`.
 
 Partitioned by the set of violation kinds each false reject reported, over all models:
 
@@ -471,8 +507,9 @@ model-written code, with repairable violations, and to measure its cost on real 
   The qwen3.5 prompted-unsafe run also has no completion marker.
 - **Every Tier A run predates a fail-open fix** listed in Section 3. The accepted programs must be
   re-checked at the current checker before submission.
-- **False rejects are not yet hand-labelled.** Some passing programs may genuinely fail to
-  terminate on inputs the tests do not cover.
+- **One labeller, and not a person.** Claude Opus 5.5 labelled the 50 sampled false rejects, and
+  14 of them are its own programs. Only the one true reject was confirmed by running it. A second
+  labeller would give an agreement figure.
 - **Scheme only.** The checker has a TypeScript front end whose termination analysis reads the same
   IR, and differential tests hold those termination verdicts equal to the Scheme checker's. Its
   allowlist and types are checked by the TypeScript compiler instead. No model-written TypeScript has been evaluated.
@@ -492,7 +529,6 @@ Remove before submission.
 - Venue: arXiv first. Checked 2026-12-15, two agent-safety workshops close on 2027-02-01 AoE:
   Verifiable Agent Safety, and Agents in the Wild at ICLR 2027. STALA 2027 at NDSS closed
   2026-12-11.
-- Owed before submission: a hand-labelled sample of 50 false rejects;
-  re-checking every model's accepted programs at the current checker; mutation seeds
+- Owed before submission: re-checking every model's accepted programs at the current checker; mutation seeds
   for the Opus 5.5 programs; full citations with arXiv ids, including the source of CaMeL's
   77% and 84%.

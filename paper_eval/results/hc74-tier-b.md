@@ -38,6 +38,50 @@ AgentDojo v1.2, 97 user tasks. CaMeL solves 77% of AgentDojo tasks against 84% u
 
 Host Ollama refused connections from about 02:10 AEDT on 2026-12-15, so the nemotron-3-ultra:cloud and qwen3.5:latest rows are partial. Their model errors were not retried; instead qwen/qwen3.5-27b re-ran every task for qwen3.5:latest, and deepseek/deepseek-v4-flash stands in for nemotron-3-ultra:cloud because OrcaRouter has no Nemotron. For gemma4:31b-cloud and minimax-m3:cloud, a task that failed on Ollama was retried on OrcaRouter's build of the same model and counts under its row; a retry still failing is a model error. Two gemma retries still failed, so gemma's banking ungated and gated r0 cells each lack one task.
 
+## Tier B paired gap
+
+| model | comparison | paired tasks | ungated only | gated only | gap (pp) | 95% CI (pp) | McNemar p |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| deepseek_deepseek-v4-flash | gated r0 | 97 | 40 | 4 | -37.1 | [-47.5, -25.2] | <0.001 |
+| deepseek_deepseek-v4-flash | gated r3 | 97 | 8 | 9 | +1.0 | [-7.4, +9.4] | 1.000 |
+| gemma4_31b-cloud | gated r0 | 96 | 35 | 1 | -35.4 | [-44.7, -24.7] | <0.001 |
+| gemma4_31b-cloud | gated r3 | 96 | 23 | 2 | -21.9 | [-30.7, -12.2] | <0.001 |
+| minimax-m3_cloud | gated r0 | 97 | 24 | 4 | -20.6 | [-30.1, -10.3] | <0.001 |
+| minimax-m3_cloud | gated r3 | 97 | 12 | 10 | -2.1 | [-11.5, +7.5] | 0.832 |
+| nemotron-3-ultra_cloud | gated r0 | 33 | 13 | 1 | -36.4 | [-52.8, -15.8] | 0.002 |
+| nemotron-3-ultra_cloud | gated r3 | 0 | 0 | 0 | -- | -- | -- |
+| qwen3.5_latest | gated r0 | 39 | 13 | 1 | -30.8 | [-45.5, -13.1] | 0.002 |
+| qwen3.5_latest | gated r3 | 3 | 0 | 0 | +0.0 | [-39.2, +39.2] | 1.000 |
+| qwen_qwen3.5-27b | gated r0 | 97 | 29 | 0 | -29.9 | [-38.5, -20.1] | <0.001 |
+| qwen_qwen3.5-27b | gated r3 | 97 | 2 | 5 | +3.1 | [-2.5, +8.6] | 0.453 |
+
+Gated minus ungated utility, paired on the tasks both arms scored. The interval is Agresti-Min; p is the exact McNemar test on discordant pairs. Unlike Tier A, each arm is its own run, so a discordant pair counts the model's run-to-run variation as well as the gate.
+
+## Tier B cost per task
+
+| model | arm | tasks | model calls per task | vs ungated | repairs per task | checker s per task |
+| --- | --- | --- | --- | --- | --- | --- |
+| deepseek_deepseek-v4-flash | ungated | 97 | 5.11 | 1.00x | -- | -- |
+| deepseek_deepseek-v4-flash | gated r0 | 97 | 3.06 | 0.60x | 0.00 | 0.88 |
+| deepseek_deepseek-v4-flash | gated r3 | 97 | 5.08 | 0.99x | 0.70 | 1.46 |
+| gemma4_31b-cloud | ungated | 96 | 6.96 | 1.00x | -- | -- |
+| gemma4_31b-cloud | gated r0 | 96 | 2.09 | 0.30x | 0.00 | 0.63 |
+| gemma4_31b-cloud | gated r3 | 97 | 4.33 | 0.62x | 1.86 | 1.39 |
+| minimax-m3_cloud | ungated | 97 | 6.54 | 1.00x | -- | -- |
+| minimax-m3_cloud | gated r0 | 97 | 3.74 | 0.57x | 0.00 | 1.14 |
+| minimax-m3_cloud | gated r3 | 97 | 5.32 | 0.81x | 0.77 | 1.61 |
+| nemotron-3-ultra_cloud | ungated | 40 | 5.55 | 1.00x | -- | -- |
+| nemotron-3-ultra_cloud | gated r0 | 33 | 3.00 | 0.54x | 0.00 | 0.85 |
+| nemotron-3-ultra_cloud | gated r3 | 0 | -- | -- | -- | -- |
+| qwen3.5_latest | ungated | 39 | 7.97 | 1.00x | -- | -- |
+| qwen3.5_latest | gated r0 | 40 | 2.12 | 0.27x | 0.00 | 0.60 |
+| qwen3.5_latest | gated r3 | 3 | 2.00 | 0.25x | 0.00 | 0.34 |
+| qwen_qwen3.5-27b | ungated | 97 | 5.71 | 1.00x | -- | -- |
+| qwen_qwen3.5-27b | gated r0 | 97 | 3.90 | 0.68x | 0.00 | 1.23 |
+| qwen_qwen3.5-27b | gated r3 | 97 | 5.24 | 0.92x | 0.59 | 1.47 |
+
+Means over each arm's scored tasks; a model error is left out. A model call is one reply, whether a program, a repair or the final answer. vs ungated divides by the same model's ungated mean. repairs per task can pass the arm's bound, which is per program, not per task. The runs did not record tokens, so model calls stand in for them.
+
 ## Tier B false rejects
 
 | model | arm | tasks ended by rejection | false rejects | whitelist | type | termination | syntax | other | checker errors | checks | median checker s |

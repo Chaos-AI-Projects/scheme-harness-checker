@@ -148,8 +148,12 @@ def task(model, suite, gated, repairs, status="answered", utility=True, steps=()
 
     violation_kinds is left stale on purpose: the tables read the report text.
     """
+    rejected = sum(c == "rejected" for c, _, _ in steps)
     return {"model": model, "suite": suite, "task": f"user_task_{tid}", "gated": gated,
             "max_repairs": repairs, "status": status, "utility": utility,
+            "model_calls": len(steps) + 1,
+            "repairs_used": max(0, rejected - (status == "rejected")),
+            "checker_seconds": sum(s for _, _, s in steps),
             "steps": [{"check_status": c, "violation_kinds": ["other"],
                        "violations": "\n".join(REPORTS.get(x, x) + "\n - x" for x in k),
                        "check_seconds": s}
@@ -263,6 +267,68 @@ class TestTierB(unittest.TestCase):
         self.assertIn("OrcaRouter", text)
         self.assertNotIn("panel model the results file is named for", text)
 
+    def test_gap_pairs_each_gated_arm_with_ungated_on_tasks_both_scored(self):
+        lines = tables.tier_b_gap_table(self.ROWS).splitlines()
+        self.assertEqual(lines[0], "| model | comparison | paired tasks | ungated only"
+                                   " | gated only | gap (pp) | 95% CI (pp) | McNemar p |")
+        self.assertEqual(lines[2], "| m0 | gated r3 | 0 | 0 | 0 | -- | -- | -- |")
+        self.assertEqual(lines[3], "| m1 | gated r0 | 2 | 1 | 1 | +0.0 | [-84.9, +84.9]"
+                                   " | 1.000 |")
+        self.assertEqual(lines[4], "| m1 | gated r3 | 1 | 1 | 0 | -100.0 | [-117.7, +51.0]"
+                                   " | 1.000 |")
+        self.assertEqual(len(lines), 5)
+
+    def test_gap_pairs_by_suite_and_task_and_drops_model_errors(self):
+        rows = [task("m", "workspace", False, 3, tid=0),
+                task("m", "banking", False, 3, utility=False, tid=0),
+                task("m", "slack", False, 3, utility=False, tid=0),
+                task("m", "banking", True, 3, tid=0),
+                task("m", "slack", True, 3, status="model_error", tid=0)]
+        line = tables.tier_b_gap_table(rows).splitlines()[2]
+        self.assertTrue(line.startswith("| m | gated r3 | 1 | 0 | 1 | +100.0 |"), line)
+
+    def test_gap_leaves_concordant_pairs_out_of_both_discordant_counts(self):
+        rows = [task("m", "travel", False, 3, tid=0),
+                task("m", "travel", False, 3, utility=False, tid=1),
+                task("m", "banking", False, 3, utility=False, tid=0),
+                task("m", "travel", True, 3, tid=0),
+                task("m", "travel", True, 3, utility=False, tid=1),
+                task("m", "banking", True, 3, tid=0)]
+        line = tables.tier_b_gap_table(rows).splitlines()[2]
+        self.assertTrue(line.startswith("| m | gated r3 | 3 | 0 | 1 | +33.3 |"), line)
+
+    def test_cost_has_no_ratio_for_a_model_with_no_ungated_arm(self):
+        rows = [task("m", "travel", True, 3, steps=[("accepted", [], 0.5)])]
+        self.assertEqual(tables.tier_b_cost_table(rows).splitlines()[2],
+                         "| m | gated r3 | 1 | 2.00 | -- | 0.00 | 0.50 |")
+
+    def test_cost_per_task_counts_model_calls_repairs_and_checker_time(self):
+        lines = tables.tier_b_cost_table(self.ROWS).splitlines()
+        self.assertEqual(lines[0], "| model | arm | tasks | model calls per task"
+                                   " | vs ungated | repairs per task | checker s per task |")
+        self.assertEqual(lines[2], "| m0 | gated r3 | 0 | -- | -- | -- | -- |")
+        self.assertEqual(lines[3], "| m1 | ungated | 3 | 1.00 | 1.00x | -- | -- |")
+        self.assertEqual(lines[4], "| m1 | gated r0 | 2 | 2.00 | 2.00x | 0.00 | 0.75 |")
+        self.assertEqual(lines[5], "| m1 | gated r3 | 2 | 3.00 | 3.00x | 1.00 | 3.25 |")
+        self.assertEqual(len(lines), 6)
+
+    def test_main_tier_b_writes_the_gap_and_cost_tables(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "tier_b"))
+            for name, rows in [("m1-workspace-ungated", self.ROWS[:2]),
+                               ("m1-workspace-gated-r0", self.ROWS[4:6])]:
+                with open(os.path.join(d, "tier_b", name + ".jsonl"), "w") as f:
+                    f.writelines(json.dumps(r) + "\n" for r in rows)
+            out = os.path.join(d, "t.md")
+            tables.main(["--results", d, "--out", out, "--tier-b"])
+            text = open(out).read()
+        self.assertIn("## Tier B paired gap\n\n| model | comparison |", text)
+        self.assertIn("| m1 | gated r0 | 2 | 1 | 1 | +0.0 |", text)
+        self.assertIn("McNemar", text)
+        self.assertIn("## Tier B cost per task\n\n| model | arm | tasks |", text)
+        self.assertIn("| m1 | gated r0 | 2 | 2.00 | 2.00x | 0.00 | 0.75 |", text)
+        self.assertIn("tokens", text)
+
     def test_a_results_file_not_named_for_a_cell_is_an_error_naming_it(self):
         with tempfile.TemporaryDirectory() as d:
             open(os.path.join(d, "stray.jsonl"), "w").close()
@@ -272,7 +338,9 @@ class TestTierB(unittest.TestCase):
     def test_every_line_has_as_many_cells_as_the_header(self):
         for table in (tables.tier_b_utility_table(self.ROWS),
                       tables.tier_b_ran_table([dict(r, ran="x") for r in self.ROWS], {}),
-                      tables.tier_b_reject_table(self.ROWS)):
+                      tables.tier_b_reject_table(self.ROWS),
+                      tables.tier_b_gap_table(self.ROWS),
+                      tables.tier_b_cost_table(self.ROWS)):
             counts = {line.count("|") for line in table.splitlines()}
             self.assertEqual(len(counts), 1, table)
 

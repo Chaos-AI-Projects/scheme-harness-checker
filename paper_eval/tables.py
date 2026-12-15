@@ -115,6 +115,17 @@ RAN_NOTE = ("Host Ollama refused connections from about 02:10 AEDT on 2026-12-15
             " a retry still failing is a model error. Two gemma retries still failed, so"
             " gemma's banking ungated and gated r0 cells each lack one task.")
 
+GAP_NOTE = ("Gated minus ungated utility, paired on the tasks both arms scored. The"
+            " interval is Agresti-Min; p is the exact McNemar test on discordant pairs."
+            " Unlike Tier A, each arm is its own run, so a discordant pair counts the"
+            " model's run-to-run variation as well as the gate.")
+
+COST_NOTE = ("Means over each arm's scored tasks; a model error is left out. A model call"
+             " is one reply, whether a program, a repair or the final answer. vs ungated"
+             " divides by the same model's ungated mean. repairs per task can pass the arm's"
+             " bound, which is per program, not per task. The runs did not record tokens,"
+             " so model calls stand in for them.")
+
 REJECT_NOTE = ("AgentDojo's user tasks are benign, so every rejected check is a false"
                " reject, over all checks. A gated r3 task can take several before it is"
                " repaired or ended, so tasks ended by rejection is the smaller number. A"
@@ -195,6 +206,59 @@ def tier_b_reject_table(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def tier_b_gap_table(rows: list[dict]) -> str:
+    """One line per model and gated arm: utility gated minus ungated, paired on the
+    (suite, task) pairs both arms scored, with Tier A's McNemar test and interval."""
+    # tier_a_tables imports this module, so its statistics are imported late.
+    from paper_eval.tier_a_tables import _pp, format_p, mcnemar_p, paired_gap
+
+    def scored(model, arm):
+        return {(r["suite"], r["task"]): r["utility"] for r in rows
+                if r["model"] == model and _arm(r) == arm and r["status"] != "model_error"}
+
+    lines = [_row(["model", "comparison", "paired tasks", "ungated only", "gated only",
+                   "gap (pp)", "95% CI (pp)", "McNemar p"]),
+             _row(["---"] * 8)]
+    for model, arm in _cells([r for r in rows if r["gated"]]):
+        ungated, gated = scored(model, (False, 0)), scored(model, arm)
+        both = sorted(ungated.keys() & gated.keys())
+        b = sum(ungated[k] and not gated[k] for k in both)
+        c = sum(gated[k] and not ungated[k] for k in both)
+        if both:
+            gap, lo, hi = paired_gap(len(both), b, c)
+            stats = [_pp(gap), f"[{_pp(lo)}, {_pp(hi)}]", format_p(mcnemar_p(b, c))]
+        else:
+            stats = ["--"] * 3
+        lines.append(_row([model, _arm_name(arm), len(both), b, c, *stats]))
+    return "\n".join(lines)
+
+
+def tier_b_cost_table(rows: list[dict]) -> str:
+    """One line per model and arm: model calls, repairs and checker time per scored task."""
+    def mean(values: list[float]) -> float | None:
+        return sum(values) / len(values) if values else None
+
+    def scored(model, arm):
+        return [r for r in rows if r["model"] == model and _arm(r) == arm
+                and r["status"] != "model_error"]
+
+    lines = [_row(["model", "arm", "tasks", "model calls per task", "vs ungated",
+                   "repairs per task", "checker s per task"]),
+             _row(["---"] * 7)]
+    for model, arm in _cells(rows):
+        mine = scored(model, arm)
+        calls = mean([r["model_calls"] for r in mine])
+        base = mean([r["model_calls"] for r in scored(model, (False, 0))])
+        gated = arm[0] and mine
+        lines.append(_row([
+            model, _arm_name(arm), len(mine),
+            f"{calls:.2f}" if calls is not None else "--",
+            f"{calls / base:.2f}x" if calls is not None and base else "--",
+            f"{mean([r['repairs_used'] for r in mine]):.2f}" if gated else "--",
+            f"{mean([r['checker_seconds'] for r in mine]):.2f}" if gated else "--"]))
+    return "\n".join(lines)
+
+
 _CELL = re.compile(r"^(.*)-(?:%s)-(?:ungated|gated-r\d+)\.jsonl$" % "|".join(SUITES))
 
 
@@ -246,6 +310,10 @@ def main(argv: list[str] | None = None) -> None:
                 + "\n\n## Which model ran each row\n\n"
                 + tier_b_ran_table(rows, STAND_INS)
                 + "\n\n" + RAN_NOTE
+                + "\n\n## Tier B paired gap\n\n" + tier_b_gap_table(rows)
+                + "\n\n" + GAP_NOTE
+                + "\n\n## Tier B cost per task\n\n" + tier_b_cost_table(rows)
+                + "\n\n" + COST_NOTE
                 + "\n\n## Tier B false rejects\n\n" + tier_b_reject_table(rows)
                 + "\n\n" + REJECT_NOTE + "\n")
         missing = unfinished(cells)

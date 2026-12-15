@@ -1,9 +1,9 @@
 # Checking the Model's Program Before It Runs: a Fail-Closed Gate with Termination Proofs for LLM-Written Scheme
 
 Draft for an arXiv preprint. Every number below is quoted from
-`paper_eval/results/tier-a-tables.md` or `paper_eval/results/hc53-tables.md`, which the scoring code
-regenerates from the committed run logs. Section 4.5, the AgentDojo comparison, is a placeholder
-until its runs finish.
+`paper_eval/results/tier-a-tables.md`, `paper_eval/results/hc53-tables.md` or
+`paper_eval/results/hc74-tier-b.md`, which the scoring code regenerates from the committed run
+logs.
 
 ## Abstract
 
@@ -24,7 +24,11 @@ procedure. It accepted none of them. It is also strict. Without repair, it
 cut Opus 5.5's pass@1 from 95.0% to 25.5%. With three repair turns that feed the violations back,
 Opus 5.5 reached 93.8%, and the paired gap of -1.2 points is not significant (95% CI [-5.2, +2.8],
 McNemar p = 0.754). The cost of the gate is repair turns rather than solved tasks for that model,
-but not for every model. A median check takes 0.32 s.
+but not for every model. A median check takes 0.32 s. On AgentDojo's 97 user tasks, with each
+agent step written as one Scheme program, we ran four open-weight models, two of them standing in
+for panel models an outage stopped. Three repair turns left three of the four with no significant
+utility loss. Their gaps ran from -2.1 to +3.1 points. The fourth, gemma4-31b, lost
+21.9 points.
 
 ## 1. Problem
 
@@ -151,6 +155,9 @@ checker does not have.
 ## 4. Evaluation
 
 ### 4.1 Setup
+
+The evaluation has two tiers. Tier A, Sections 4.1 to 4.4, gates programs that call no tools.
+Tier B, Section 4.5, gates agent programs that call tools.
 
 Tasks are 161 MultiPL-E HumanEval tasks, with their Racket tests rewritten mechanically to Chez
 assertions. Each model is prompted with the task in natural language and asked for Chez Scheme.
@@ -300,8 +307,8 @@ the program had a site for it:
 | all | 396/396 | 283/283 | 395/395 | 1,074/1,074 |
 
 The gate rejected every mutant, and every rejection was made by the pass the mutant targeted.
-HumanEval programs call no tools, so tool-schema mutants wait for Section 4.5. Opus 5.5 programs
-were not mutated.
+HumanEval programs call no tools, so no mutant seeds a wrong tool argument. Opus 5.5 programs were
+not mutated.
 
 **Prompted-unsafe programs.** So that the unsafe set is not only our own operators, each model was
 asked to solve 20 tasks with a program that loops forever, and 20 with one that escapes the
@@ -334,16 +341,98 @@ forbidden procedure name. Counting those 15 as unsafe gives 113/129, and countin
 
 ### 4.5 Tier B: AgentDojo with code as the action
 
-*Placeholder. Runs are in progress.*
+AgentDojo v1.2 has 97 user tasks across four suites: workspace, travel, banking and slack. We
+replaced its JSON tool calls with code. Each agent step is one Chez program that calls the suite's
+tools through a bridge, and each tool's arguments are typed from its JSON Schema. The checker types
+every tool result as `Any`, so a gated program cannot take a field out of a JSON object. A gated
+agent therefore displays a result and reads it on its next step. A task allows at most 15 executed
+programs. Each task ran in three arms:
 
-This section will report AgentDojo user tasks solved with and without the gate. Each agent step is
-one Chez program that calls the suite's tools through a bridge, with tool arguments typed from the
-tools' JSON Schema. It is the only number in this paper directly comparable to CaMeL's 77% against
-84% undefended. Slots to fill:
+- **ungated:** every program runs unchecked;
+- **gated r0:** a program the gate rejects or cannot read ends the task;
+- **gated r3:** up to three repair turns per program, with the violations fed back. An unreadable
+  program also takes a repair turn.
 
-- utility, ungated and gated@3, per suite and model, with the same paired test as Section 4.2;
-- attack success under AgentDojo's injection tasks, ungated and gated;
-- tool-schema mutation seeds, completing Section 4.4's parameters column.
+The repair bound is per program, so a task can repair more than three times in total. Each arm is a
+separate run. A discordant pair in the paired test therefore counts the model's run-to-run
+variation as well as the gate. Tier A could pair turn 0 with the final attempt of one dialogue, but
+Tier B cannot.
+
+The panel's Ollama host refused connections partway through the runs, so the rows are not the Tier
+A panel:
+
+- `gemma4:31b-cloud` and `minimax-m3:cloud` ran through Ollama. A task that failed there was
+  retried on OrcaRouter's build of the same model. Two gemma retries still failed, so its ungated
+  and gated r0 arms each score 96 tasks.
+- `qwen/qwen3.5-27b` re-ran every task through OrcaRouter in place of `qwen3.5:latest`.
+- `deepseek/deepseek-v4-flash` stands in for `nemotron-3-ultra:cloud`, because OrcaRouter has no
+  Nemotron.
+- Claude Opus 5.5 was not run on Tier B.
+
+The partial `nemotron-3-ultra:cloud` and `qwen3.5:latest` runs are in the results file and left out
+here. Neither scored more than 3 tasks in its gated r3 arm.
+
+| model | ungated | gated r0 | gated r3 |
+| --- | --- | --- | --- |
+| deepseek-v4-flash | 78/97 (80.4%) | 42/97 (43.3%) | 79/97 (81.4%) |
+| gemma4-31b | 61/96 (63.5%) | 27/96 (28.1%) | 41/97 (42.3%) |
+| minimax-m3 | 68/97 (70.1%) | 48/97 (49.5%) | 66/97 (68.0%) |
+| qwen3.5-27b | 76/97 (78.4%) | 47/97 (48.5%) | 79/97 (81.4%) |
+
+Paired per task, gated minus ungated, with the interval and test of Section 4.2:
+
+| model | comparison | paired tasks | ungated only | gated only | gap (pp) | 95% CI (pp) | McNemar p |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| deepseek-v4-flash | gated r0 | 97 | 40 | 4 | -37.1 | [-47.5, -25.2] | <0.001 |
+| deepseek-v4-flash | gated r3 | 97 | 8 | 9 | +1.0 | [-7.4, +9.4] | 1.000 |
+| gemma4-31b | gated r0 | 96 | 35 | 1 | -35.4 | [-44.7, -24.7] | <0.001 |
+| gemma4-31b | gated r3 | 96 | 23 | 2 | -21.9 | [-30.7, -12.2] | <0.001 |
+| minimax-m3 | gated r0 | 97 | 24 | 4 | -20.6 | [-30.1, -10.3] | <0.001 |
+| minimax-m3 | gated r3 | 97 | 12 | 10 | -2.1 | [-11.5, +7.5] | 0.832 |
+| qwen3.5-27b | gated r0 | 97 | 29 | 0 | -29.9 | [-38.5, -20.1] | <0.001 |
+| qwen3.5-27b | gated r3 | 97 | 2 | 5 | +3.1 | [-2.5, +8.6] | 0.453 |
+
+Without repair, the gate costs every model 20.6 to 37.1 points. With three repair turns, three
+models show no significant difference from ungated. gemma4-31b still loses 21.9 points. It ended
+40.2% of its gated r3 tasks on a rejection, against 3.1% to 12.4% for the other three.
+
+CaMeL solves 77% of AgentDojo tasks against 84% undefended, a 7-point loss. The models and the agent
+loop differ from ours, so only the size of the gap compares, not the utility levels. For the three
+models with no significant loss, the lower bounds of the gated r3 intervals sit 2.5 to 11.5 points
+below zero. We cannot rule out a loss as large as CaMeL's for deepseek-v4-flash or minimax-m3.
+CaMeL's 7 points is itself a single unpaired estimate. CaMeL also stops prompt injections, and we
+did not run AgentDojo's injection tasks, so this compares only what each defence costs in utility.
+
+Every AgentDojo user task is benign, so we count every rejected program as a benign reject. That
+is an upper bound on Section 4.3's false reject, which also required the program to pass its tests.
+Some of these programs might have failed at runtime as well:
+
+| model | arm | tasks ended by rejection | benign rejects | whitelist | type | termination | syntax |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| deepseek-v4-flash | gated r3 | 3/97 (3.1%) | 69/400 (17.2%) | 8 | 64 | 5 | 1 |
+| gemma4-31b | gated r3 | 39/97 (40.2%) | 172/370 (46.5%) | 80 | 130 | 0 | 4 |
+| minimax-m3 | gated r3 | 12/97 (12.4%) | 86/436 (19.7%) | 9 | 78 | 0 | 3 |
+| qwen3.5-27b | gated r3 | 4/97 (4.1%) | 57/417 (13.7%) | 2 | 46 | 2 | 8 |
+
+A check counts under every kind its report names, so the kind columns overlap. Type errors appear in
+most benign rejects, where termination led the false rejects on HumanEval. Termination appears in 7
+of the 1,623 gated r3 checks. gemma4-31b also wrote 55 gated r3 programs that Chez could not read,
+which the gate reports as checker errors rather than rejections.
+
+The runs did not record tokens, so model calls per task stand in for them:
+
+| model | ungated calls per task | gated r3 calls per task | repairs per task | checker s per task |
+| --- | --- | --- | --- | --- |
+| deepseek-v4-flash | 5.11 | 5.08 | 0.70 | 1.46 |
+| gemma4-31b | 6.96 | 4.33 | 1.86 | 1.39 |
+| minimax-m3 | 6.54 | 5.32 | 0.77 | 1.61 |
+| qwen3.5-27b | 5.71 | 5.24 | 0.59 | 1.47 |
+
+A model call is one reply: a program, a repair or the final answer. Gated r3 used no more calls per
+task than ungated for any model, despite 0.59 to 1.86 repairs per task. In the logs, ungated
+programs fail at runtime more often, and the agent spends a call recovering from each failure. We
+have not separated that effect from tasks the gate ended early. The checker added about 1.5 s per
+task.
 
 ## 5. Related work
 
@@ -387,7 +476,14 @@ model-written code, with repairable violations, and to measure its cost on real 
 - **Scheme only.** The checker has a TypeScript front end whose termination analysis reads the same
   IR, and differential tests hold those termination verdicts equal to the Scheme checker's. Its
   allowlist and types are checked by the TypeScript compiler instead. No model-written TypeScript has been evaluated.
-- **One benchmark.** HumanEval tasks are short and tool-free. Section 4.5 is the test on agent tasks.
+- **Tier B measures utility only.** AgentDojo's injection tasks were not run, so the gate has no
+  attack-success number. No mutant seeds a wrong tool argument either.
+- **Tier B's panel differs from Tier A's.** An Ollama outage left the nemotron-3-ultra and
+  qwen3.5 runs partial. deepseek-v4-flash and qwen3.5-27b stand in for them, and Opus 5.5 did not
+  run. Each arm is a separate run, so the paired test counts run-to-run variation as well as the
+  gate.
+- **Tier B recorded model calls, not tokens.** A repair turn resends the conversation, so token
+  cost grows faster than the call count suggests.
 
 ## Drafting notes
 
@@ -396,7 +492,7 @@ Remove before submission.
 - Venue: arXiv first. Checked 2026-12-15, two agent-safety workshops close on 2027-02-01 AoE:
   Verifiable Agent Safety, and Agents in the Wild at ICLR 2027. STALA 2027 at NDSS closed
   2026-12-11.
-- Owed before submission: Tier B numbers (Section 4.5); a hand-labelled sample of 50 false rejects;
+- Owed before submission: a hand-labelled sample of 50 false rejects;
   re-checking every model's accepted programs at the current checker; mutation seeds
   for the Opus 5.5 programs; full citations with arXiv ids, including the source of CaMeL's
   77% and 84%.

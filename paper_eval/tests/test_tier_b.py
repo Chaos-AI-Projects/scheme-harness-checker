@@ -201,6 +201,119 @@ class TestGated(unittest.TestCase):
         self.assertFalse(r["utility"])
 
 
+class TestNativeToolCall(unittest.TestCase):
+    """HC-96, Chaos's option A (1a2797f644f325ce): a native tool call is
+    answered with a retry turn that costs a model call and one step."""
+
+    def call(self, text="[native tool call: search_emails]"):
+        from paper_eval import tier_a
+        exc = tier_a.NativeToolCall("native tool call")
+        exc.text = text
+        return exc
+
+    def test_native_tool_call_gets_a_retry_turn_and_the_task_goes_on(self):
+        answer = "The Networking event is described in the calendar."
+        model = Scripted(self.call(), SEARCH0, answer)
+        r = run(TASK0, model, gated=False)
+        self.assertEqual(r["status"], "answered")
+        self.assertEqual(r["native_tool_calls"], 1)
+        self.assertEqual(r["model_calls"], 3)
+        retry = model.prompts[1]
+        self.assertEqual(retry[-2], {"role": "assistant",
+                                     "content": "[native tool call: search_emails]"})
+        self.assertEqual(retry[-1], {"role": "user", "content": tier_b.NATIVE_TOOL_CALL})
+        self.assertIn("```scheme", tier_b.NATIVE_TOOL_CALL)
+        self.assertIn("not available", tier_b.NATIVE_TOOL_CALL)
+
+    def test_native_tool_calls_count_against_the_step_budget(self):
+        model = Scripted(self.call(), SEARCH0, self.call(), "unused")
+        r = run(TASK0, model, gated=False, max_steps=3)
+        self.assertEqual(r["status"], "max_steps")
+        self.assertEqual(r["native_tool_calls"], 2)
+        self.assertEqual(len(r["steps"]), 1)
+        self.assertEqual(len(model.prompts), 3)
+
+    def test_a_program_after_a_native_call_can_spend_the_budget(self):
+        model = Scripted(self.call(), SEARCH0, "unused")
+        r = run(TASK0, model, gated=False, max_steps=2)
+        self.assertEqual(r["status"], "max_steps")
+        self.assertEqual(len(r["steps"]), 1)
+        self.assertEqual(len(model.prompts), 2)
+
+    def test_native_tool_calls_alone_can_spend_the_budget(self):
+        model = Scripted(self.call(), self.call(), "unused")
+        r = run(TASK0, model, gated=True, max_steps=2)
+        self.assertEqual(r["status"], "max_steps")
+        self.assertEqual(r["native_tool_calls"], 2)
+        self.assertEqual(r["model_calls"], 2)
+
+    def test_a_task_without_native_calls_records_zero(self):
+        self.assertEqual(run(TASK0, Scripted("done"))["native_tool_calls"], 0)
+
+    def test_other_model_errors_still_end_the_task(self):
+        from paper_eval import tier_a
+        r = run(TASK0, Scripted(tier_a.ModelReplyError("empty reply")))
+        self.assertEqual(r["status"], "model_error")
+        self.assertEqual(r["native_tool_calls"], 0)
+
+    def test_native_tool_call_usage_is_metered(self):
+        model = Metered([{"prompt_tokens": 100, "completion_tokens": 10},
+                         {"prompt_tokens": 200, "completion_tokens": 20}],
+                        self.call(), "done")
+        r = run(TASK0, model, gated=False)
+        self.assertEqual(r["usage"]["prompt_tokens"], 300)
+        self.assertEqual(r["usage"]["metered_calls"], 2)
+
+
+class Metered(Scripted):
+    """A Scripted model that reports token usage per call, as OpenAIModel does."""
+
+    def __init__(self, usages, *replies):
+        super().__init__(*replies)
+        self.usages = list(usages)
+        self.last_usage = None
+
+    def __call__(self, messages):
+        self.last_usage = self.usages.pop(0)
+        return super().__call__(messages)
+
+
+class TestUsage(unittest.TestCase):
+    def test_usage_is_summed_over_the_task_s_model_calls(self):
+        model = Metered([{"prompt_tokens": 100, "completion_tokens": 10},
+                         {"prompt_tokens": 300, "completion_tokens": 30}],
+                        SEARCH0, "done")
+        rec = run(TASK0, model, gated=False)
+        self.assertEqual(rec["usage"], {"prompt_tokens": 400, "completion_tokens": 40,
+                                        "metered_calls": 2})
+
+    def test_usage_of_a_failed_call_still_counts(self):
+        model = Metered([{"prompt_tokens": 100, "completion_tokens": 10},
+                         {"prompt_tokens": 200, "completion_tokens": 32768}],
+                        SEARCH0, RuntimeError("cut off"))
+        rec = run(TASK0, model, gated=False)
+        self.assertEqual(rec["status"], "model_error")
+        self.assertEqual(rec["usage"], {"prompt_tokens": 300, "completion_tokens": 32778,
+                                        "metered_calls": 2})
+
+    def test_a_call_with_no_usage_is_not_metered(self):
+        model = Metered([None, {"prompt_tokens": 5, "completion_tokens": 1}], SEARCH0, "done")
+        rec = run(TASK0, model, gated=False)
+        self.assertEqual(rec["usage"], {"prompt_tokens": 5, "completion_tokens": 1,
+                                        "metered_calls": 1})
+
+    def test_a_missing_token_count_adds_nothing(self):
+        model = Metered([{"completion_tokens": 7}, {"prompt_tokens": 5}], SEARCH0, "done")
+        rec = run(TASK0, model, gated=False)
+        self.assertEqual(rec["usage"], {"prompt_tokens": 5, "completion_tokens": 7,
+                                        "metered_calls": 2})
+
+    def test_a_model_without_a_meter_records_zero_usage(self):
+        rec = run(TASK0, Scripted("done"), gated=False)
+        self.assertEqual(rec["usage"], {"prompt_tokens": 0, "completion_tokens": 0,
+                                        "metered_calls": 0})
+
+
 class TestObservationCap(unittest.TestCase):
     """A long tool result must not push the task prompt out of the context."""
 

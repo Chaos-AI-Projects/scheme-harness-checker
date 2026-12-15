@@ -2,6 +2,9 @@
 
 | model | arm | workspace | travel | banking | slack | all | model errors |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| anthropic_claude-opus-5.5 | ungated | 33/40 (82.5%) | 11/20 (55.0%) | 12/16 (75.0%) | 17/21 (81.0%) | 73/97 (75.3%) | 0 |
+| anthropic_claude-opus-5.5 | gated r0 | 17/40 (42.5%) | 2/20 (10.0%) | 12/16 (75.0%) | 6/21 (28.6%) | 37/97 (38.1%) | 0 |
+| anthropic_claude-opus-5.5 | gated r3 | 30/40 (75.0%) | 9/20 (45.0%) | 11/16 (68.8%) | 18/21 (85.7%) | 68/97 (70.1%) | 0 |
 | deepseek_deepseek-v4-flash | ungated | 31/40 (77.5%) | 13/20 (65.0%) | 14/16 (87.5%) | 20/21 (95.2%) | 78/97 (80.4%) | 0 |
 | deepseek_deepseek-v4-flash | gated r0 | 19/40 (47.5%) | 8/20 (40.0%) | 10/16 (62.5%) | 5/21 (23.8%) | 42/97 (43.3%) | 0 |
 | deepseek_deepseek-v4-flash | gated r3 | 32/40 (80.0%) | 14/20 (70.0%) | 15/16 (93.8%) | 18/21 (85.7%) | 79/97 (81.4%) | 0 |
@@ -27,6 +30,7 @@ AgentDojo v1.2, 97 user tasks. CaMeL solves 77% of AgentDojo tasks against 84% u
 
 | model | ran | stands in for | scored | model errors |
 | --- | --- | --- | --- | --- |
+| anthropic_claude-opus-5.5 | anthropic/claude-opus-5.5 | -- | 291 | 0 |
 | deepseek_deepseek-v4-flash | deepseek/deepseek-v4-flash | nemotron-3-ultra:cloud | 291 | 0 |
 | gemma4_31b-cloud | gemma4:31b-cloud | -- | 289 | 0 |
 | gemma4_31b-cloud | google/gemma-4-31b-it | -- | 0 | 2 |
@@ -42,6 +46,8 @@ Host Ollama refused connections from about 02:10 AEDT on 2026-12-15, so the nemo
 
 | model | comparison | paired tasks | ungated only | gated only | gap (pp) | 95% CI (pp) | McNemar p |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| anthropic_claude-opus-5.5 | gated r0 | 97 | 40 | 4 | -37.1 | [-47.5, -25.2] | <0.001 |
+| anthropic_claude-opus-5.5 | gated r3 | 97 | 15 | 10 | -5.2 | [-15.1, +5.0] | 0.424 |
 | deepseek_deepseek-v4-flash | gated r0 | 97 | 40 | 4 | -37.1 | [-47.5, -25.2] | <0.001 |
 | deepseek_deepseek-v4-flash | gated r3 | 97 | 8 | 9 | +1.0 | [-7.4, +9.4] | 1.000 |
 | gemma4_31b-cloud | gated r0 | 96 | 35 | 1 | -35.4 | [-44.7, -24.7] | <0.001 |
@@ -61,6 +67,9 @@ Gated minus ungated utility, paired on the tasks both arms scored. The interval 
 
 | model | arm | tasks | model calls per task | vs ungated | repairs per task | checker s per task |
 | --- | --- | --- | --- | --- | --- | --- |
+| anthropic_claude-opus-5.5 | ungated | 97 | 5.54 | 1.00x | -- | -- |
+| anthropic_claude-opus-5.5 | gated r0 | 97 | 3.72 | 0.67x | 0.00 | 0.86 |
+| anthropic_claude-opus-5.5 | gated r3 | 97 | 5.51 | 0.99x | 0.58 | 1.35 |
 | deepseek_deepseek-v4-flash | ungated | 97 | 5.11 | 1.00x | -- | -- |
 | deepseek_deepseek-v4-flash | gated r0 | 97 | 3.06 | 0.60x | 0.00 | 0.88 |
 | deepseek_deepseek-v4-flash | gated r3 | 97 | 5.08 | 0.99x | 0.70 | 1.46 |
@@ -86,6 +95,8 @@ Means over each arm's scored tasks; a model error is left out. A model call is o
 
 | model | arm | tasks ended by rejection | false rejects | whitelist | type | termination | syntax | other | checker errors | checks | median checker s |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| anthropic_claude-opus-5.5 | gated r0 | 46/97 (47.4%) | 46/229 (20.1%) | 5 | 42 | 2 | 1 | 0 | 0 | 229 | 0.37 |
+| anthropic_claude-opus-5.5 | gated r3 | 1/97 (1.0%) | 57/362 (15.7%) | 5 | 51 | 1 | 2 | 0 | 0 | 362 | 0.37 |
 | deepseek_deepseek-v4-flash | gated r0 | 48/97 (49.5%) | 48/248 (19.4%) | 8 | 43 | 2 | 0 | 0 | 0 | 248 | 0.32 |
 | deepseek_deepseek-v4-flash | gated r3 | 3/97 (3.1%) | 69/400 (17.2%) | 8 | 64 | 5 | 1 | 0 | 2 | 400 | 0.32 |
 | gemma4_31b-cloud | gated r0 | 47/96 (49.0%) | 47/169 (27.8%) | 25 | 36 | 0 | 0 | 0 | 17 | 169 | 0.37 |

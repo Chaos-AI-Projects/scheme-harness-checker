@@ -349,6 +349,18 @@ class ModelReplyError(RuntimeError):
     """A reply that is cut off or empty, so the task must be asked again."""
 
 
+class NativeToolCall(ModelReplyError):
+    """A reply made as a native tool call, though the request defines no tools.
+
+    HC-96: through OrcaRouter, Opus 5.5 answers this way. text is the reply's
+    own text with the calls named after it, so a retry can show it back.
+    """
+
+    def __init__(self, message: str, text: str = ""):
+        super().__init__(message)
+        self.text = text
+
+
 class OllamaModel:
     """Chat with one model through an Ollama endpoint, temperature 0."""
 
@@ -387,6 +399,9 @@ class OpenAIModel:
     default and are not deterministic.
     max_tokens caps the reply alone, thinking included, where Ollama's
     num_ctx caps prompt and reply together.
+    last_usage is the router's token usage for the last call, or None when
+    that call got no reply. It is set before a cut-off or refusal raises,
+    because those replies are billed too (HC-96 meters spend from it).
     """
 
     def __init__(self, name: str, key: str, endpoint: str = "https://api.openai.com/v1",
@@ -395,8 +410,10 @@ class OpenAIModel:
         self.key = key
         self.endpoint = endpoint.rstrip("/")
         self.timeout = timeout
+        self.last_usage = None
 
     def __call__(self, messages: list[dict]) -> str:
+        self.last_usage = None
         body = json.dumps({
             "model": self.name,
             "messages": messages,
@@ -417,8 +434,14 @@ class OpenAIModel:
                 f"HTTP {exc.code}: {exc.read().decode(errors='replace')[:ERROR_BODY_CHARS]}") from None
         if not resp.get("choices"):
             raise ModelReplyError(f"no choices: {resp.get('error', resp)}")
+        self.last_usage = resp.get("usage")
         choice = resp["choices"][0]
         content = choice["message"].get("content") or ""
+        calls = choice["message"].get("tool_calls") or []
+        if calls or choice.get("finish_reason") == "tool_calls":
+            names = ", ".join(c.get("function", {}).get("name", "?") for c in calls) or "?"
+            raise NativeToolCall(f"native tool call: {names}",
+                                 f"{content.strip()}\n[native tool call: {names}]".strip())
         # "max_tokens" is Anthropic's spelling, which a router may pass through.
         if choice.get("finish_reason") in ("length", "max_tokens"):
             raise ModelReplyError(f"reply cut off at max_tokens {NUM_CTX}")

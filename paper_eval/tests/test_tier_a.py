@@ -804,6 +804,62 @@ class TestOpenAI(unittest.TestCase):
             with self.subTest(content=content), self.assertRaises(tier_a.ModelReplyError):
                 self._reply({"message": {"content": content}, "finish_reason": "stop"})
 
+    def test_native_tool_call_is_its_own_error(self):
+        # HC-96: through OrcaRouter Opus 5.5 answers with native tool_calls
+        # though the request defines no tools; the driver retries on this.
+        call = {"id": "c1", "type": "function",
+                "function": {"name": "search_emails", "arguments": "{}"}}
+        for content in (None, "", "Let me look."):
+            with self.subTest(content=content), \
+                 self.assertRaises(tier_a.NativeToolCall) as ctx:
+                self._reply({"message": {"content": content, "tool_calls": [call]},
+                             "finish_reason": "tool_calls"})
+            self.assertIsInstance(ctx.exception, tier_a.ModelReplyError)
+            self.assertIn("search_emails", ctx.exception.text)
+            if content:
+                self.assertIn(content, ctx.exception.text)
+
+    def test_tool_calls_finish_reason_alone_is_a_native_tool_call(self):
+        with self.assertRaises(tier_a.NativeToolCall) as ctx:
+            self._reply({"message": {"content": ""}, "finish_reason": "tool_calls"})
+        self.assertTrue(ctx.exception.text.strip())
+
+    def test_a_new_model_has_no_usage_yet(self):
+        model = tier_a.OpenAIModel("m", "k")
+        self.assertIn("last_usage", vars(model))
+        self.assertIsNone(model.last_usage)
+
+    def test_usage_of_the_last_call_is_kept(self):
+        model = tier_a.OpenAIModel("m", "k")
+        usage = {"prompt_tokens": 8000, "completion_tokens": 500}
+        body = {"choices": [{"message": {"content": "(x)"}, "finish_reason": "stop"}],
+                "usage": usage}
+        resp = lambda req, timeout: io.BytesIO(json.dumps(body).encode())
+        with patch("urllib.request.urlopen", resp):
+            model([{"role": "user", "content": "hi"}])
+        self.assertEqual(model.last_usage, usage)
+
+    def test_usage_is_kept_when_the_reply_is_cut_off(self):
+        # A cut-off reply is billed in full, so a spend meter must still see it.
+        model = tier_a.OpenAIModel("m", "k")
+        usage = {"prompt_tokens": 9000, "completion_tokens": 32768}
+        body = {"choices": [{"message": {"content": "(define"}, "finish_reason": "length"}],
+                "usage": usage}
+        resp = lambda req, timeout: io.BytesIO(json.dumps(body).encode())
+        with patch("urllib.request.urlopen", resp), self.assertRaises(tier_a.ModelReplyError):
+            model([{"role": "user", "content": "hi"}])
+        self.assertEqual(model.last_usage, usage)
+
+    def test_usage_is_cleared_by_a_call_that_gets_no_reply(self):
+        import urllib.error
+        model = tier_a.OpenAIModel("m", "k")
+        model.last_usage = {"prompt_tokens": 1, "completion_tokens": 1}
+        fake = lambda req, timeout: (_ for _ in ()).throw(urllib.error.HTTPError(
+            req.full_url, 500, "err", {}, io.BytesIO(b"down")))
+        with patch("urllib.request.urlopen", fake), self.assertRaises(tier_a.ModelReplyError):
+            model([{"role": "user", "content": "hi"}])
+        self.assertIsNone(model.last_usage)
+
     def test_complete_reply_is_returned(self):
         self.assertEqual(
             self._reply({"message": {"content": "(x)"}, "finish_reason": "stop"}), "(x)")

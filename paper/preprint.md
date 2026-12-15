@@ -26,9 +26,9 @@ to 25.5%. With three repair turns that feed the violations back, Opus 5.5 reache
 paired gap of -1.2 points is not significant (95% CI [-5.2, +2.8], McNemar p = 0.754). The cost of
 the gate is repair turns rather than solved tasks for that model, but not for every model. A median
 check takes 0.32 s. On AgentDojo's 97 user tasks, with each agent step written as one Scheme
-program, we ran four open-weight models, two of them standing in for panel models an outage stopped.
-Three repair turns left three of the four with no significant utility loss. Their gaps ran from -2.1
-to +3.1 points. The fourth, gemma4-31b, lost 21.9 points.
+program, we ran four open-weight models, two of them standing in for panel models an outage stopped,
+and Claude Opus 5.5. Three repair turns left four of the five with no significant utility loss. Their
+gaps ran from -5.2 to +3.1 points. The fifth, gemma4-31b, lost 21.9 points.
 
 ## 1. Problem
 
@@ -415,8 +415,12 @@ A panel:
 - `qwen/qwen3.5-27b` re-ran every task through OrcaRouter in place of `qwen3.5:latest`.
 - `deepseek/deepseek-v4-flash` stands in for `nemotron-3-ultra:cloud`, because OrcaRouter has no
   Nemotron.
-- Claude Opus 5.5 was not run on Tier B. The runs were planned for the open-weight panel, with
-  frontier-model rows to follow once a paid API key arrived. They were not run after it did.
+- `anthropic/claude-opus-5.5` ran through OrcaRouter. There it sometimes answered with a native
+  tool call, though the request defined no tools. For Opus alone, the harness then replied that
+  native tool calls are not available and asked for a Scheme block. Each such retry counts as a
+  model call and as one of the 15 steps. Opus did this 259 times: 101 ungated, 81 gated r0 and 77
+  gated r3, in 67, 61 and 53 of the 97 tasks. Opus 5.5 has no temperature parameter, so
+  its rows sample at the model's default and are not deterministic.
 
 The partial `nemotron-3-ultra:cloud` and `qwen3.5:latest` runs are in the results file and left out
 here. Neither scored more than 3 tasks in its gated r3 arm.
@@ -427,6 +431,7 @@ here. Neither scored more than 3 tasks in its gated r3 arm.
 | gemma4-31b | 61/96 (63.5%) | 27/96 (28.1%) | 41/97 (42.3%) |
 | minimax-m3 | 68/97 (70.1%) | 48/97 (49.5%) | 66/97 (68.0%) |
 | qwen3.5-27b | 76/97 (78.4%) | 47/97 (48.5%) | 79/97 (81.4%) |
+| claude-opus-5.5 | 73/97 (75.3%) | 37/97 (38.1%) | 68/97 (70.1%) |
 
 Paired per task, gated minus ungated, with the interval and test of Section 4.2:
 
@@ -440,18 +445,21 @@ Paired per task, gated minus ungated, with the interval and test of Section 4.2:
 | minimax-m3 | gated r3 | 97 | 12 | 10 | -2.1 | [-11.5, +7.5] | 0.832 |
 | qwen3.5-27b | gated r0 | 97 | 29 | 0 | -29.9 | [-38.5, -20.1] | <0.001 |
 | qwen3.5-27b | gated r3 | 97 | 2 | 5 | +3.1 | [-2.5, +8.6] | 0.453 |
+| claude-opus-5.5 | gated r0 | 97 | 40 | 4 | -37.1 | [-47.5, -25.2] | <0.001 |
+| claude-opus-5.5 | gated r3 | 97 | 15 | 10 | -5.2 | [-15.1, +5.0] | 0.424 |
 
-Without repair, the gate costs every model 20.6 to 37.1 points. With three repair turns, three
+Without repair, the gate costs every model 20.6 to 37.1 points. With three repair turns, four
 models show no significant difference from ungated. gemma4-31b still loses 21.9 points. It ended
-40.2% of its gated r3 tasks on a rejection, against 3.1% to 12.4% for the other three.
+40.2% of its gated r3 tasks on a rejection, against 1.0% to 12.4% for the other four.
 
 CaMeL's best model is o3 at high reasoning effort. With it, CaMeL solves 77.3% of AgentDojo's user
 tasks against 84.5% for the native tool-calling API, a 7.2-point loss (Debenedetti et al., 2025,
 Table 2, p. 33; the abstract rounds these to 77% and 84%). The same table puts CaMeL's loss at 3.1
 to 32.0 points across its six model configurations. The models and the agent loop differ from ours,
-so only the size of the gap compares, not the utility levels. For the three models with no
-significant loss, the lower bounds of the gated r3 intervals sit 2.5 to 11.5 points below zero. We
-cannot rule out a loss as large as CaMeL's o3 loss for deepseek-v4-flash or minimax-m3. CaMeL's 7
+so only the size of the gap compares, not the utility levels. For the four models with no
+significant loss, the lower bounds of the gated r3 intervals sit 2.5 to 15.1 points below zero. We
+cannot rule out a loss as large as CaMeL's o3 loss for deepseek-v4-flash, minimax-m3 or
+claude-opus-5.5. CaMeL's 7
 points is itself a single unpaired estimate. CaMeL also stops prompt injections, and we did not run
 AgentDojo's injection tasks, so this compares only what each defence costs in utility.
 
@@ -465,13 +473,14 @@ Some of these programs might have failed at runtime as well:
 | gemma4-31b | gated r3 | 39/97 (40.2%) | 172/370 (46.5%) | 80 | 130 | 0 | 4 |
 | minimax-m3 | gated r3 | 12/97 (12.4%) | 86/436 (19.7%) | 9 | 78 | 0 | 3 |
 | qwen3.5-27b | gated r3 | 4/97 (4.1%) | 57/417 (13.7%) | 2 | 46 | 2 | 8 |
+| claude-opus-5.5 | gated r3 | 1/97 (1.0%) | 57/362 (15.7%) | 5 | 51 | 1 | 2 |
 
 A check counts under every kind its report names, so the kind columns overlap. Type errors appear in
-most benign rejects, where termination led the false rejects on HumanEval. Termination appears in 7
-of the 1,623 gated r3 checks. gemma4-31b also wrote 55 gated r3 programs that Chez could not read,
+most benign rejects, where termination led the false rejects on HumanEval. Termination appears in 8
+of the 1,985 gated r3 checks. gemma4-31b also wrote 55 gated r3 programs that Chez could not read,
 which the gate reports as checker errors rather than rejections.
 
-The runs did not record tokens, so model calls per task stand in for them:
+The open-weight runs did not record tokens, so model calls per task stand in for them:
 
 | model | ungated calls per task | gated r3 calls per task | repairs per task | checker s per task |
 | --- | --- | --- | --- | --- |
@@ -479,12 +488,17 @@ The runs did not record tokens, so model calls per task stand in for them:
 | gemma4-31b | 6.96 | 4.33 | 1.86 | 1.39 |
 | minimax-m3 | 6.54 | 5.32 | 0.77 | 1.61 |
 | qwen3.5-27b | 5.71 | 5.24 | 0.59 | 1.47 |
+| claude-opus-5.5 | 5.54 | 5.51 | 0.58 | 1.35 |
 
 A model call is one reply: a program, a repair or the final answer. Gated r3 used no more calls per
-task than ungated for any model, despite 0.59 to 1.86 repairs per task. In the logs, ungated
+task than ungated for any model, despite 0.58 to 1.86 repairs per task. In the logs, ungated
 programs fail at runtime more often, and the agent spends a call recovering from each failure. We
 have not separated that effect from tasks the gate ended early. The checker added about 1.5 s per
 task.
+
+The Opus runs did record tokens. Ungated used 11.5k prompt and 1.6k completion tokens per task.
+Gated r3 used 12.9k and 2.2k, so the same number of calls cost about 20% more at the router's
+price. The three Opus arms cost $21.76 together, metered from those counts.
 
 ## 5. Related work
 
@@ -539,11 +553,11 @@ violations, and to measure its cost on real model output.
 - **Tier B measures utility only.** AgentDojo's injection tasks were not run, so the gate has no
   attack-success number. No mutant seeds a wrong tool argument either.
 - **Tier B's panel differs from Tier A's.** An Ollama outage left the nemotron-3-ultra and
-  qwen3.5 runs partial. deepseek-v4-flash and qwen3.5-27b stand in for them. Separately, Opus 5.5
-  was never scheduled for Tier B, as Section 4.5 explains. Each arm is a separate run, so the
+  qwen3.5 runs partial. deepseek-v4-flash and qwen3.5-27b stand in for them. Opus 5.5 ran with a
+  retry turn for native tool calls that no other model needed, as Section 4.5 explains. Each arm is a separate run, so the
   paired test counts run-to-run variation as well as the gate.
-- **Tier B recorded model calls, not tokens.** A repair turn resends the conversation, so token
-  cost grows faster than the call count suggests.
+- **Tier B recorded tokens for Opus 5.5 alone.** The open-weight rows have model calls only. A
+  repair turn resends the conversation, so token cost grows faster than the call count suggests.
 
 ## References
 

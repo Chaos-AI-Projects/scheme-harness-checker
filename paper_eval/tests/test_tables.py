@@ -335,14 +335,97 @@ class TestTierB(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "stray.jsonl"):
                 tables.tier_b_rows(os.path.join(d, "*.jsonl"))
 
+    def test_a_resumed_cell_is_read_under_its_model_and_counts_as_its_own_arm(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name, repairs in [("m1-slack-gated-r3", 3), ("m1-slack-gated-r3-r10", 10)]:
+                with open(os.path.join(d, name + ".jsonl"), "w") as f:
+                    f.write(json.dumps(task("m1", "slack", True, repairs)) + "\n")
+            rows = tables.tier_b_rows(os.path.join(d, "*.jsonl"))
+        self.assertEqual({r["model"] for r in rows}, {"m1"})
+        self.assertEqual(sorted(tables._arm(r) for r in rows), [(True, 3), (True, 10)])
+
     def test_every_line_has_as_many_cells_as_the_header(self):
         for table in (tables.tier_b_utility_table(self.ROWS),
                       tables.tier_b_ran_table([dict(r, ran="x") for r in self.ROWS], {}),
                       tables.tier_b_reject_table(self.ROWS),
                       tables.tier_b_gap_table(self.ROWS),
-                      tables.tier_b_cost_table(self.ROWS)):
+                      tables.tier_b_cost_table(self.ROWS),
+                      tables.tier_b_curve_table([dict(r, max_repairs=10) for r in self.ROWS])):
             counts = {line.count("|") for line in table.splitlines()}
             self.assertEqual(len(counts), 1, table)
+
+
+def run(*marks):
+    """Gate verdicts from a string: R rejected, A accepted."""
+    return [("rejected" if m == "R" else "accepted", [], 0.1) for m in "".join(marks)]
+
+
+class TestTierBCurve(unittest.TestCase):
+    def test_a_task_never_rejected_k_plus_one_times_running_keeps_its_r10_outcome(self):
+        r10 = task("m", "slack", True, 10, steps=run("RAA"))
+        for k in (3, 5, 10):
+            self.assertEqual(tables.tier_b_cut(r10, None, k), (False, True))
+
+    def test_at_r3_the_cut_is_the_r3_record_and_takes_its_utility(self):
+        r3 = task("m", "slack", True, 3, status="rejected", utility=True, steps=run("RRRR"))
+        r10 = task("m", "slack", True, 10, utility=False, steps=run("RRRRRA"))
+        self.assertEqual(tables.tier_b_cut(r10, r3, 3), (True, True))
+        self.assertEqual(tables.tier_b_cut(r10, r3, 5), (False, False))
+
+    def test_a_cut_inside_the_r10_run_has_no_utility(self):
+        r3 = task("m", "slack", True, 3, status="rejected", utility=False, steps=run("RRRR"))
+        r10 = task("m", "slack", True, 10, steps=run("RRRRA", "RRRRRR", "A"))
+        self.assertEqual(tables.tier_b_cut(r10, r3, 3), (True, False))
+        self.assertEqual(tables.tier_b_cut(r10, r3, 5), (True, None))
+        self.assertEqual(tables.tier_b_cut(r10, r3, 10), (False, True))
+
+    def test_main_tier_b_adds_the_curve_only_when_a_resumed_cell_exists(self):
+        for names, shown in [(["m-slack-gated-r3"], False),
+                             (["m-slack-gated-r3", "m-slack-gated-r3-r10"], True)]:
+            with tempfile.TemporaryDirectory() as d:
+                os.mkdir(os.path.join(d, "tier_b"))
+                for name in names:
+                    with open(os.path.join(d, "tier_b", name + ".jsonl"), "w") as f:
+                        repairs = 10 if name.endswith("r10") else 3
+                        f.write(json.dumps(task("m", "slack", True, repairs)) + "\n")
+                out = os.path.join(d, "t.md")
+                tables.main(["--results", d, "--out", out, "--tier-b"])
+                with open(out) as f:
+                    text = f.read()
+            self.assertEqual("## Tier B more repairs\n\n| model | tasks |" in text, shown)
+            self.assertEqual("first k+1 rejections in a row" in text, shown)
+
+    def test_a_streak_reaching_exactly_k_plus_one_ends_it_and_k_does_not(self):
+        r10 = task("m", "slack", True, 10, steps=run("RRRRRA"))
+        self.assertEqual(tables.tier_b_cut(r10, None, 4), (True, None))
+        self.assertEqual(tables.tier_b_cut(r10, None, 5), (False, True))
+
+    def test_at_r10_a_rejected_run_takes_its_own_utility(self):
+        r10 = task("m", "slack", True, 10, status="rejected", utility=True,
+                   steps=run("A", "R" * 11))
+        self.assertEqual(tables.tier_b_cut(r10, None, 10), (True, True))
+        self.assertEqual(tables.tier_b_cut(r10, None, 5), (True, None))
+
+    def test_curve_pairs_each_r10_task_with_its_r3_record(self):
+        rows = [task("m", "slack", True, 3, status="rejected", utility=False,
+                     steps=run("RRRR"), tid=0),
+                task("m", "slack", True, 10, steps=run("RRRRRRA"), tid=0),
+                task("m", "slack", True, 3, status="rejected", utility=False,
+                     steps=run("RRRR"), tid=1),
+                task("m", "slack", True, 10, steps=run("RRRRA"), tid=1),
+                task("m", "slack", True, 3, utility=False, steps=run("A"), tid=2),
+                task("m", "slack", True, 10, utility=False, steps=run("A"), tid=2),
+                task("m", "slack", True, 10, status="model_error", utility=False, tid=3),
+                task("m", "slack", False, 0, tid=0),
+                task("m0", "slack", True, 3, tid=0)]
+        lines = tables.tier_b_curve_table(rows).splitlines()
+        self.assertEqual(lines[0], "| model | tasks | ended by rejection r3"
+                                   " | ended by rejection r5 | ended by rejection r10"
+                                   " | utility r3 | utility r5 | utility r10"
+                                   " | cut inside the run |")
+        self.assertEqual(lines[2], "| m | 3 | 2/3 (66.7%) | 1/3 (33.3%) | 0/3 (0.0%)"
+                                   " | 0/3 (0.0%) | 1/3 (33.3%) | 2/3 (66.7%) | r5 1 |")
+        self.assertEqual(len(lines), 3)
 
 
 class TestTableShape(unittest.TestCase):

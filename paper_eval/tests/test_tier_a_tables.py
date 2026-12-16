@@ -276,6 +276,91 @@ class TestRegate(unittest.TestCase):
         self.assertIn("run-time verdicts", text)
 
 
+def rejected_then(k, *rest):
+    """k rejections, then the given attempts."""
+    return [attempt("rejected", True, WL) for _ in range(k)] + list(rest)
+
+
+RESUMED = {
+    "m1-r10": [task("A", attempt("accepted", True)),
+               task("B", *rejected_then(4, attempt("accepted", True))),
+               task("C", *rejected_then(7, attempt("accepted", False))),
+               task("D", *rejected_then(11)),
+               task("E", attempt("accepted", False))],
+}
+
+
+class TestCurve(unittest.TestCase):
+    def test_within_counts_an_accept_only_inside_the_repair_budget(self):
+        b = task("B", *rejected_then(4, attempt("accepted", True)))
+        self.assertEqual(t.within(b, 3), (False, False))
+        self.assertEqual(t.within(b, 4), (True, True))
+        self.assertEqual(t.within(b, 5), (True, True))
+
+    def test_within_accepted_but_failing_is_accepted_not_solved(self):
+        self.assertEqual(t.within(task("E", attempt("accepted", False)), 0), (True, False))
+
+    def test_curve_table_accept_and_solve_at_r3_r5_r10(self):
+        lines = t.curve_table(RESUMED).splitlines()
+        self.assertEqual(lines[0], "| model | tasks | accepted r3 | accepted r5 | accepted r10"
+                                   " | solved r3 | solved r5 | solved r10"
+                                   " | re-asked after a model error |")
+        self.assertEqual(lines[1], "| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+        self.assertEqual(lines[2], "| m1-r10 | 5 | 2/5 (40.0%) | 3/5 (60.0%) | 4/5 (80.0%)"
+                                   " | 1/5 (20.0%) | 2/5 (40.0%) | 2/5 (40.0%) | 0 |")
+
+    def test_curve_table_counts_tasks_re_asked_after_a_model_error(self):
+        records = [dict(r, reasked=r["name"] in "CD") for r in RESUMED["m1-r10"]]
+        line = t.curve_table({"m1-r10": records}).splitlines()[2]
+        self.assertTrue(line.endswith(" | 2 |"), line)
+
+    def test_curve_gap_pairs_solved_at_r10_with_ungated(self):
+        lines = t.curve_gap_table(RESUMED).splitlines()
+        self.assertEqual(lines[0], "| model | comparison | ungated only | gated only | gap (pp)"
+                                   " | 95% CI (pp) | McNemar p |")
+        # ungated: A, B, C, D pass turn 0; solved r10: A, B
+        self.assertTrue(lines[2].startswith("| m1-r10 | gated@10 | 2 | 0 | -40.0 |"), lines[2])
+        self.assertEqual(lines[1], "| --- | --- | --- | --- | --- | --- | --- |")
+
+    def test_curve_gap_counts_ungated_only_apart_from_solved_by_both(self):
+        # A, B solved by both arms; C ungated only
+        lines = t.curve_gap_table({"m": RESUMED["m1-r10"][:3]}).splitlines()
+        self.assertTrue(lines[2].startswith("| m | gated@10 | 1 | 0 | -33.3 |"), lines[2])
+
+    def test_repair_table_widens_to_the_longest_repair_run(self):
+        lines = t.repair_table(RESUMED).splitlines()
+        self.assertEqual(lines[0], "| model | accepted at 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7"
+                                   " | never accepted | model error | mean repairs when accepted |")
+        self.assertEqual(lines[2], "| m1-r10 | 2 | 0 | 0 | 0 | 1 | 0 | 0 | 1 | 1 | 0 | 2.75 |")
+
+    def test_main_keeps_resumed_files_out_of_the_r3_tables(self):
+        with tempfile.TemporaryDirectory() as d:
+            for model, rows in {**MODELS, **RESUMED}.items():
+                with open(os.path.join(d, f"humaneval-{model}.jsonl"), "w") as f:
+                    f.write("\n".join(json.dumps(r) for r in rows) + "\n")
+            out = os.path.join(d, "out.md")
+            t.main(["--results", d, "--out", out])
+            with open(out) as f:
+                text = f.read()
+        before, more = text.split("## More repairs\n")
+        self.assertNotIn("m1-r10", before.split("No .done marker")[0])
+        self.assertIn("| m1-r10 | 5 | 2/5 (40.0%)", more)
+        # m1's gated@3 run of D ended in a model error, so the r10 run asked D again
+        self.assertIn("| 2/5 (40.0%) | 1 |\n", more)
+        self.assertIn("| m1-r10 | gated@10 |", more)
+        self.assertIn("## Repair turns at r10\n", more)
+        self.assertNotIn("| m2 |", more)
+
+    def test_main_omits_the_section_with_no_resumed_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "humaneval-m2.jsonl"), "w") as f:
+                f.write(json.dumps(MODELS["m2"][0]) + "\n")
+            out = os.path.join(d, "out.md")
+            t.main(["--results", d, "--out", out])
+            with open(out) as f:
+                self.assertNotIn("More repairs", f.read())
+
+
 class TestMain(unittest.TestCase):
     def test_out_is_required(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

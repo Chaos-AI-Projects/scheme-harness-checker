@@ -29,6 +29,8 @@ KINDS = {"WHITELIST VIOLATIONS": "whitelist", "TERMINATION VIOLATIONS": "termina
 REGATE = "regate-final.tsv"
 HEADER = re.compile(r"^([A-Z][A-Z ]+):", re.M)
 Z95 = 1.96
+CURVE = (3, 5, 10)
+RESUMED = re.compile(r"-r\d+$")  # humaneval-<model>-r10.jsonl, resumed by HC-97
 
 
 def load(path: str) -> list[dict]:
@@ -160,17 +162,57 @@ def bucket_table(models: dict[str, list[dict]]) -> str:
 
 
 def repair_table(models: dict[str, list[dict]]) -> str:
-    lines = [_row(["model", "accepted at 0", "1", "2", "3", "never accepted", "model error",
-                   "mean repairs when accepted"]),
-             _row(["---"] * 8)]
-    for label, records in _labelled(models):
+    """Turns to the first accept, one column per repair count up to the longest seen."""
+    labelled = _labelled(models)
+    top = max([3] + [o["repairs"] for _, records in labelled for o in map(outcome, records)
+                     if o["repairs"] is not None])
+    lines = [_row(["model", "accepted at 0", *range(1, top + 1), "never accepted",
+                   "model error", "mean repairs when accepted"]),
+             _row(["---"] * (top + 5))]
+    for label, records in labelled:
         outs = [outcome(r) for r in records]
         turns = [o["repairs"] for o in outs if o["repairs"] is not None]
         unaccepted = [o for o in outs if o["repairs"] is None]
         errors = sum(o["error"] is not None for o in unaccepted)
         mean = f"{sum(turns) / len(turns):.2f}" if turns else "--"
-        lines.append(_row([label, *(turns.count(k) for k in range(4)),
+        lines.append(_row([label, *(turns.count(k) for k in range(top + 1)),
                            len(unaccepted) - errors, errors, mean]))
+    return "\n".join(lines)
+
+
+def within(record: dict, k: int) -> tuple[bool, bool]:
+    """Accepted, and accepted and passing, within k repairs. A run stops at its first
+    accept, so a run with more repairs holds every smaller budget's outcome (HC-97)."""
+    o = outcome(record)
+    accepted = o["repairs"] is not None and o["repairs"] <= k
+    return accepted, accepted and o["gated3"]
+
+
+def curve_table(models: dict[str, list[dict]]) -> str:
+    lines = [_row(["model", "tasks", *(f"accepted r{k}" for k in CURVE),
+                   *(f"solved r{k}" for k in CURVE), "re-asked after a model error"]),
+             _row(["---"] * (3 + 2 * len(CURVE)))]
+    for label, records in _labelled(models):
+        n = len(records)
+        cells = [[within(r, k) for r in records] for k in CURVE]
+        lines.append(_row([label, f"{n:,}", *(rate(sum(a for a, _ in c), n) for c in cells),
+                           *(rate(sum(s for _, s in c), n) for c in cells),
+                           sum(bool(r.get("reasked")) for r in records)]))
+    return "\n".join(lines)
+
+
+def curve_gap_table(models: dict[str, list[dict]]) -> str:
+    top = CURVE[-1]
+    lines = [_row(["model", "comparison", "ungated only", "gated only", "gap (pp)",
+                   "95% CI (pp)", "McNemar p"]),
+             _row(["---"] * 7)]
+    for model in sorted(models):
+        pairs = [(outcome(r)["ungated"], within(r, top)[1]) for r in models[model]]
+        b = sum(u and not g for u, g in pairs)
+        c = sum(g and not u for u, g in pairs)
+        gap, lo, hi = paired_gap(len(pairs), b, c)
+        lines.append(_row([model, f"gated@{top}", b, c, _pp(gap),
+                           f"[{_pp(lo)}, {_pp(hi)}]", format_p(mcnemar_p(b, c))]))
     return "\n".join(lines)
 
 
@@ -251,6 +293,23 @@ SECTIONS = [
      " earlier turns."),
 ]
 
+CURVE_SECTIONS = [
+    ("", curve_table,
+     "Each -r10 file continues a gated@3 run to ten repairs, so rounds 0 to 3 are the"
+     " original run. A task whose gated@3 run ended in a model error was asked again"
+     " from the turn where that run stopped; the last column counts them, and only"
+     " they can make the r3 columns differ from the gated@3 table. A run stops at its"
+     " first accept, so accepted at rN is an accept within N repairs and solved also"
+     " passes. A task that ends in a model error counts as not accepted; the repair"
+     " turns table below counts them."),
+    ("Gated@10 vs ungated, paired per task", curve_gap_table,
+     "As the paired table above, with gated@10 in place of gated@3. A re-asked task whose"
+     " model error came at turn 0 has a new turn 0, so its ungated outcome is the new"
+     " one."),
+    ("Repair turns at r10", repair_table,
+     "Repairs before the first accept. A never-accepted task spent all ten repairs."),
+]
+
 
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -258,10 +317,21 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--out", required=True)
     args = p.parse_args(argv)
     pattern = os.path.join(args.results, "humaneval-*.jsonl")
-    models = {os.path.basename(path)[len("humaneval-"):-len(".jsonl")]: load(path)
+    loaded = {os.path.basename(path)[len("humaneval-"):-len(".jsonl")]: load(path)
               for path in sorted(glob.glob(pattern))}
+    models = {m: rows for m, rows in loaded.items() if not RESUMED.search(m)}
+    resumed = {}
+    for m, rows in loaded.items():
+        if RESUMED.search(m):
+            errored = {r["name"] for r in models.get(RESUMED.sub("", m), [])
+                       if r.get("error") is not None}
+            resumed[m] = [dict(r, reasked=r["name"] in errored) for r in rows]
     text = "\n\n".join(f"## {title}\n\n{fn(models)}\n\n{note}"
                        for title, fn, note in SECTIONS) + "\n"
+    if resumed:
+        text += "\n## More repairs\n\n" + "\n\n".join(
+            (f"## {title}\n\n" if title else "") + f"{fn(resumed)}\n\n{note}"
+            for title, fn, note in CURVE_SECTIONS) + "\n"
     regate = os.path.join(args.results, REGATE)
     if os.path.exists(regate):
         text += (f"\n## Re-gated at the current checker\n\n"

@@ -12,6 +12,7 @@
 | gemma4_31b-cloud | ungated | 27/40 (67.5%) | 11/20 (55.0%) | 11/15 (73.3%) * | 12/21 (57.1%) | 61/96 (63.5%) * | 1 |
 | gemma4_31b-cloud | gated r0 | 10/40 (25.0%) | 5/20 (25.0%) | 7/15 (46.7%) * | 5/21 (23.8%) | 27/96 (28.1%) * | 1 |
 | gemma4_31b-cloud | gated r3 | 17/40 (42.5%) | 6/20 (30.0%) | 10/16 (62.5%) | 8/21 (38.1%) | 41/97 (42.3%) | 0 |
+| gemma4_31b-cloud | gated r10 | 18/40 (45.0%) | 7/20 (35.0%) | 10/16 (62.5%) | 9/21 (42.9%) | 44/97 (45.4%) | 0 |
 | minimax-m3_cloud | ungated | 28/40 (70.0%) | 14/20 (70.0%) | 12/16 (75.0%) | 14/21 (66.7%) | 68/97 (70.1%) | 0 |
 | minimax-m3_cloud | gated r0 | 18/40 (45.0%) | 7/20 (35.0%) | 13/16 (81.2%) | 10/21 (47.6%) | 48/97 (49.5%) | 0 |
 | minimax-m3_cloud | gated r3 | 31/40 (77.5%) | 8/20 (40.0%) | 13/16 (81.2%) | 14/21 (66.7%) | 66/97 (68.0%) | 0 |
@@ -35,7 +36,7 @@ AgentDojo v1.2, 97 user tasks. CaMeL solves 77% of AgentDojo tasks against 84% u
 | --- | --- | --- | --- | --- |
 | anthropic_claude-opus-5.5 | anthropic/claude-opus-5.5 | -- | 291 | 0 |
 | deepseek_deepseek-v4-flash | deepseek/deepseek-v4-flash | nemotron-3-ultra:cloud | 388 | 0 |
-| gemma4_31b-cloud | gemma4:31b-cloud | -- | 289 | 0 |
+| gemma4_31b-cloud | gemma4:31b-cloud | -- | 386 | 0 |
 | gemma4_31b-cloud | google/gemma-4-31b-it | -- | 0 | 2 |
 | minimax-m3_cloud | minimax-m3:cloud | -- | 374 | 0 |
 | minimax-m3_cloud | minimax-m3:cloud then minimax/minimax-m3 | -- | 12 | 0 |
@@ -57,6 +58,7 @@ Host Ollama refused connections from about 02:10 AEDT on 2026-12-15, so the nemo
 | deepseek_deepseek-v4-flash | gated r10 | 97 | 7 | 9 | +2.1 | [-6.1, +10.2] | 0.804 |
 | gemma4_31b-cloud | gated r0 | 96 | 35 | 1 | -35.4 | [-44.7, -24.7] | <0.001 |
 | gemma4_31b-cloud | gated r3 | 96 | 23 | 2 | -21.9 | [-30.7, -12.2] | <0.001 |
+| gemma4_31b-cloud | gated r10 | 96 | 20 | 2 | -18.8 | [-27.2, -9.5] | <0.001 |
 | minimax-m3_cloud | gated r0 | 97 | 24 | 4 | -20.6 | [-30.1, -10.3] | <0.001 |
 | minimax-m3_cloud | gated r3 | 97 | 12 | 10 | -2.1 | [-11.5, +7.5] | 0.832 |
 | minimax-m3_cloud | gated r10 | 97 | 8 | 15 | +7.2 | [-2.5, +16.7] | 0.210 |
@@ -84,6 +86,7 @@ Gated minus ungated utility, paired on the tasks both arms scored. The interval 
 | gemma4_31b-cloud | ungated | 96 | 6.96 | 1.00x | -- | -- |
 | gemma4_31b-cloud | gated r0 | 96 | 2.09 | 0.30x | 0.00 | 0.63 |
 | gemma4_31b-cloud | gated r3 | 97 | 4.33 | 0.62x | 1.86 | 1.39 |
+| gemma4_31b-cloud | gated r10 | 97 | 8.22 | 1.18x | 5.41 | 2.67 |
 | minimax-m3_cloud | ungated | 97 | 6.54 | 1.00x | -- | -- |
 | minimax-m3_cloud | gated r0 | 97 | 3.74 | 0.57x | 0.00 | 1.14 |
 | minimax-m3_cloud | gated r3 | 97 | 5.32 | 0.81x | 0.77 | 1.61 |
@@ -112,6 +115,7 @@ Means over each arm's scored tasks; a model error is left out. A model call is o
 | deepseek_deepseek-v4-flash | gated r10 | 0/97 (0.0%) | 75/414 (18.1%) | 9 | 70 | 7 | 1 | 0 | 2 | 414 | 0.32 |
 | gemma4_31b-cloud | gated r0 | 47/96 (49.0%) | 47/169 (27.8%) | 25 | 36 | 0 | 0 | 0 | 17 | 169 | 0.37 |
 | gemma4_31b-cloud | gated r3 | 39/97 (40.2%) | 172/370 (46.5%) | 80 | 130 | 0 | 4 | 0 | 55 | 370 | 0.37 |
+| gemma4_31b-cloud | gated r10 | 30/97 (30.9%) | 417/740 (56.4%) | 97 | 363 | 9 | 8 | 0 | 148 | 740 | 0.37 |
 | minimax-m3_cloud | gated r0 | 41/97 (42.3%) | 41/310 (13.2%) | 4 | 37 | 0 | 1 | 0 | 1 | 310 | 0.37 |
 | minimax-m3_cloud | gated r3 | 12/97 (12.4%) | 86/436 (19.7%) | 9 | 78 | 0 | 3 | 0 | 1 | 436 | 0.37 |
 | minimax-m3_cloud | gated r10 | 0/97 (0.0%) | 98/489 (20.0%) | 11 | 86 | 0 | 6 | 0 | 3 | 489 | 0.37 |
@@ -130,9 +134,10 @@ AgentDojo's user tasks are benign, so every rejected check is a false reject, ov
 | model | tasks | ended by rejection r3 | ended by rejection r5 | ended by rejection r10 | utility r3 | utility r5 | utility r10 | cut inside the run |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | deepseek_deepseek-v4-flash | 97 | 3/97 (3.1%) | 0/97 (0.0%) | 0/97 (0.0%) | 79/97 (81.4%) | 80/97 (82.5%) | 80/97 (82.5%) | 0 |
+| gemma4_31b-cloud | 97 | 47/97 (48.5%) | 45/97 (46.4%) | 40/97 (41.2%) | 41/97 (42.3%) | 41/97 (42.3%) | 44/97 (45.4%) | r5 45 |
 | minimax-m3_cloud | 97 | 12/97 (12.4%) | 1/97 (1.0%) | 0/97 (0.0%) | 66/97 (68.0%) | 74/97 (76.3%) | 75/97 (77.3%) | r5 1 |
 | qwen_qwen3.5-27b | 97 | 4/97 (4.1%) | 2/97 (2.1%) | 1/97 (1.0%) | 79/97 (81.4%) | 79/97 (81.4%) | 80/97 (82.5%) | r5 2 |
 
-Each gated r3 task that ended by rejection was resumed to 10 repairs per program; one that ended in a model error was run again from the start, and the rest carry over unchanged. A run with k repairs ends at its first k+1 rejections in a row, so the r10 run holds the r5 outcome too. Utility is scored only where a run really ended: at r3 it is the r3 run's, at r10 the r10 run's. A task whose r5 cut falls inside the r10 run has no score there and counts as unsolved; the last column counts them. Here a task ends by rejection when its gate refuses k+1 programs in a row, a checker error counting as a refusal as it does in the run; the false-reject table leaves out a task whose last check was a checker error. The resumed run replays each earlier program as a scheme block, not the model's own reply text. Records with a model error are left out. A resumed task may have run on another host than its r3 run; the table of which model ran each row names the host each part ran on.
+Each gated r3 task that ended by rejection was resumed to 10 repairs per program; one that ended in a model error was run again from the start, and the rest carry over unchanged. A run with k repairs ends at its first k+1 rejections in a row, so the r10 run holds the r5 outcome too. Utility is scored only where a run really ended: at r3 it is the r3 run's, at r10 the r10 run's. A task whose r5 cut falls inside the r10 run has no score there and counts as unsolved; the last column counts them. Here a task ends by rejection when its gate refuses k+1 programs in a row, a checker error counting as a refusal as it does in the run; the false-reject table leaves out a task whose last check was a checker error. The resumed run replays each earlier program as a scheme block, not the model's own reply text. Records with a model error are left out. A resumed task may have run on another host than its r3 run; the table of which model ran each row names the host each part ran on. That table cannot tell the host's two Ollama instances apart, since both serve the same cloud model under one name: gemma4:31b-cloud's resumed runs went through the second Ollama instance on port 11435, Ollama 0.32.3.
 
 Unfinished, no .done marker: gemma4_31b-cloud-banking-gated-r0.jsonl, gemma4_31b-cloud-banking-ungated.jsonl, nemotron-3-ultra_cloud-banking-gated-r0.jsonl, nemotron-3-ultra_cloud-banking-gated-r3.jsonl, nemotron-3-ultra_cloud-banking-ungated.jsonl, nemotron-3-ultra_cloud-slack-gated-r0.jsonl, nemotron-3-ultra_cloud-slack-gated-r3.jsonl, nemotron-3-ultra_cloud-slack-ungated.jsonl, nemotron-3-ultra_cloud-travel-gated-r0.jsonl, nemotron-3-ultra_cloud-travel-gated-r3.jsonl, nemotron-3-ultra_cloud-travel-ungated.jsonl, nemotron-3-ultra_cloud-workspace-gated-r0.jsonl, nemotron-3-ultra_cloud-workspace-gated-r3.jsonl, qwen3.5_latest-banking-gated-r0.jsonl, qwen3.5_latest-banking-gated-r3.jsonl, qwen3.5_latest-banking-ungated.jsonl, qwen3.5_latest-slack-gated-r0.jsonl, qwen3.5_latest-slack-gated-r3.jsonl, qwen3.5_latest-slack-ungated.jsonl, qwen3.5_latest-travel-gated-r0.jsonl, qwen3.5_latest-travel-gated-r3.jsonl, qwen3.5_latest-travel-ungated.jsonl, qwen3.5_latest-workspace-gated-r3.jsonl, qwen3.5_latest-workspace-ungated.jsonl.

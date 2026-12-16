@@ -395,6 +395,9 @@ class TestTierBCurve(unittest.TestCase):
             self.assertEqual("## Tier B more repairs\n\n| model | tasks |" in text, shown)
             self.assertEqual("first k+1 rejections in a row" in text, shown)
             self.assertEqual("names the host each part ran on" in text, shown)
+            # one model label covers both of the host's Ollama instances, so the note says which
+            self.assertEqual("gemma4:31b-cloud's resumed runs went through the second Ollama"
+                             " instance on port 11435, Ollama 0.32.3." in text, shown)
 
     def test_a_streak_reaching_exactly_k_plus_one_ends_it_and_k_does_not(self):
         r10 = task("m", "slack", True, 10, steps=run("RRRRRA"))

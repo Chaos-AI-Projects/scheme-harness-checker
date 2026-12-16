@@ -293,7 +293,30 @@ SECTIONS = [
      " earlier turns."),
 ]
 
-CURVE_SECTIONS = [
+# Where each resumed file ran. The records cannot say, so a new -r10 file needs a line here.
+RESUMED_HOSTS = {
+    "gemma4-31b-cloud-r10":
+        "every round ran on Ollama's cloud model: rounds 0 to 3 through the host's Ollama"
+        " on port 11434, and after that instance died rounds 4 to 10 ran through its second"
+        " instance on port 11435, Ollama 0.32.3",
+    "minimax-m3-cloud-r10":
+        "rounds 0 to 3 ran on Ollama, while rounds 4 to 10 and every re-asked turn ran on"
+        " OrcaRouter's build of the same model, whose output limit is max_tokens 32768"
+        " rather than Ollama's num_ctx 32768",
+}
+
+
+def host_note(resumed: dict[str, list[dict]]) -> str:
+    """One sentence per resumed file on where its rounds ran, and the files with none."""
+    known = [f"In {m}, {RESUMED_HOSTS[m]}." for m in sorted(resumed) if m in RESUMED_HOSTS]
+    unknown = [m for m in sorted(resumed) if m not in RESUMED_HOSTS]
+    if unknown:
+        known.append("No host is written down for " + ", ".join(unknown) + ".")
+    return " ".join(known)
+
+
+def curve_sections(resumed: dict[str, list[dict]]) -> list[tuple]:
+    return [
     ("", curve_table,
      "Each -r10 file continues a gated@3 run to ten repairs, so rounds 0 to 3 are the"
      " original run. A task whose gated@3 run ended in a model error was asked again"
@@ -301,18 +324,15 @@ CURVE_SECTIONS = [
      " they can make the r3 columns differ from the gated@3 table. A run stops at its"
      " first accept, so accepted at rN is an accept within N repairs and solved also"
      " passes. A task that ends in a model error counts as not accepted; the repair"
-     " turns table below counts them. In minimax-m3-cloud-r10, rounds 0 to 3 ran on"
-     " Ollama, while rounds 4 to 10 and every re-asked task ran on OrcaRouter's build"
-     " of the same model, whose output limit is max_tokens 32768 rather than Ollama's"
-     " num_ctx 32768. Tier A records carry no model field, so the files cannot show"
-     " this."),
+     " turns table below counts them. Tier A records carry no model field, so the files"
+     " cannot show where a run was served. " + host_note(resumed)),
     ("Gated@10 vs ungated, paired per task", curve_gap_table,
      "As the paired table above, with gated@10 in place of gated@3. A re-asked task whose"
-     " model error came at turn 0 has a new turn 0, run on OrcaRouter, so its ungated"
-     " outcome is the new one."),
+     " model error came at turn 0 has a new turn 0, run where that file's later rounds"
+     " ran, so its ungated outcome is the new one."),
     ("Repair turns at r10", repair_table,
      "Repairs before the first accept. A never-accepted task spent all ten repairs."),
-]
+    ]
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -335,7 +355,7 @@ def main(argv: list[str] | None = None) -> None:
     if resumed:
         text += "\n## More repairs\n\n" + "\n\n".join(
             (f"## {title}\n\n" if title else "") + f"{fn(resumed)}\n\n{note}"
-            for title, fn, note in CURVE_SECTIONS) + "\n"
+            for title, fn, note in curve_sections(resumed)) + "\n"
     regate = os.path.join(args.results, REGATE)
     if os.path.exists(regate):
         text += (f"\n## Re-gated at the current checker\n\n"

@@ -350,9 +350,29 @@ class TestCurve(unittest.TestCase):
         self.assertIn("| m1-r10 | gated@10 |", more)
         self.assertIn("## Repair turns at r10\n", more)
         # Tier A records carry no model field, so only the note can name the hosts (HC-97)
-        self.assertIn("rounds 4 to 10 and every re-asked task ran on OrcaRouter", more)
-        self.assertIn("has a new turn 0, run on OrcaRouter, so its ungated outcome is the new one.", more)
+        # and a file the notes do not know must say so rather than borrow another file's host
+        self.assertIn(" table below counts them. Tier A records carry no model field, so the files"
+                      " cannot show where a run was served. No host is written down for m1-r10.\n",
+                      more)
+        self.assertNotIn("OrcaRouter", more)
+        self.assertIn("has a new turn 0, run where that file's later rounds ran, so its ungated"
+                      " outcome is the new one.", more)
         self.assertNotIn("| m2 |", more)
+
+    def test_host_note_names_each_resumed_file_by_its_own_host(self):
+        note = t.host_note({"minimax-m3-cloud-r10": [], "gemma4-31b-cloud-r10": []})
+        gemma, minimax = note.split(". In minimax-m3-cloud-r10, ")
+        self.assertTrue(gemma.startswith("In gemma4-31b-cloud-r10, "), gemma)
+        self.assertIn("rounds 4 to 10 ran through its second instance on port 11435", gemma)
+        self.assertNotIn("OrcaRouter", gemma)
+        self.assertIn("rounds 4 to 10 and every re-asked turn ran on OrcaRouter", minimax)
+        self.assertTrue(minimax.endswith("num_ctx 32768."), minimax)
+
+    def test_host_note_lists_only_the_files_present(self):
+        note = t.host_note({"minimax-m3-cloud-r10": [], "zz-r10": [], "aa-r10": []})
+        self.assertNotIn("gemma", note)
+        self.assertTrue(note.startswith("In minimax-m3-cloud-r10, "), note)
+        self.assertTrue(note.endswith(" No host is written down for aa-r10, zz-r10."), note)
 
     def test_main_omits_the_section_with_no_resumed_files(self):
         with tempfile.TemporaryDirectory() as d:

@@ -275,7 +275,10 @@ CURVE_NOTE = ("Each gated r3 task that ended by rejection was resumed to 10 repa
               " error. The resumed run replays each earlier program as a scheme block,"
               " not the model's own reply text. Records with a model error are left out."
               " A resumed task may have run on another host than its r3 run; the table"
-              " of which model ran each row names the host each part ran on.")
+              " of which model ran each row names the host each part ran on. That table"
+              " cannot tell the host's two Ollama instances apart, since both serve the"
+              " same cloud model under one name: gemma4:31b-cloud's resumed runs went"
+              " through the second Ollama instance on port 11435, Ollama 0.32.3.")
 
 
 def tier_b_cut(r10: dict, r3: dict | None, k: int) -> tuple[bool, bool | None]:

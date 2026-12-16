@@ -338,6 +338,34 @@ class TestResume(unittest.TestCase):
         self.assertEqual(rows["user_task_3"], dict(old["user_task_3"], max_repairs=10))
         self.assertEqual(open(src).read(), before)
         self.assertTrue(os.path.exists(out + ".done"))
+        self.assertEqual(rows["user_task_0"]["model"], "canned")
+
+    def test_a_resume_on_another_host_names_the_host_each_record_ran_on(self):
+        import json
+        import os
+        import tempfile
+        d = tempfile.mkdtemp()
+        src, out = os.path.join(d, "r3.jsonl"), os.path.join(d, "r10.jsonl")
+        tier_b.run_tasks(SUITE, ["user_task_0", "user_task_3"],
+                         Scripted(*([FORBIDDEN] * 4), SEARCH3, "somewhere"), src,
+                         label="m:cloud")
+        answer = " ".join(TASK0._EMAIL_ADDRESSES)
+        tier_b.run_tasks(SUITE, ["user_task_0", "user_task_3"], Scripted(SEARCH0, answer),
+                         out, max_repairs=10, label="org/m", resume_from=src)
+        with open(out) as f:
+            rows = {r["task"]: r for r in map(json.loads, f)}
+        self.assertEqual(rows["user_task_3"]["model"], "m:cloud")
+        self.assertEqual(rows["user_task_0"]["model"], "m:cloud then org/m")
+
+    def test_ran_on_each_kind_of_prior(self):
+        def prior(status, model="m:cloud"):
+            return {"status": status, "model": model}
+        self.assertEqual(tier_b.ran_on(None, "org/m"), "org/m")
+        self.assertEqual(tier_b.ran_on(prior("model_error"), "org/m"), "org/m")
+        self.assertEqual(tier_b.ran_on(prior("answered"), "org/m"), "m:cloud")
+        self.assertEqual(tier_b.ran_on(prior("rejected"), "org/m"), "m:cloud then org/m")
+        self.assertEqual(tier_b.ran_on(prior("rejected", "org/m"), "org/m"), "org/m")
+        self.assertEqual(tier_b.ran_on({"status": "rejected"}, "org/m"), "org/m")
 
 
 class TestNativeToolCall(unittest.TestCase):

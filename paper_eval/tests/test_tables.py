@@ -394,6 +394,7 @@ class TestTierBCurve(unittest.TestCase):
                     text = f.read()
             self.assertEqual("## Tier B more repairs\n\n| model | tasks |" in text, shown)
             self.assertEqual("first k+1 rejections in a row" in text, shown)
+            self.assertEqual("names the host each part ran on" in text, shown)
 
     def test_a_streak_reaching_exactly_k_plus_one_ends_it_and_k_does_not(self):
         r10 = task("m", "slack", True, 10, steps=run("RRRRRA"))

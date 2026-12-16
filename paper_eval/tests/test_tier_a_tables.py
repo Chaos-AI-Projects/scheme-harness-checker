@@ -349,6 +349,9 @@ class TestCurve(unittest.TestCase):
         self.assertIn("| 2/5 (40.0%) | 1 |\n", more)
         self.assertIn("| m1-r10 | gated@10 |", more)
         self.assertIn("## Repair turns at r10\n", more)
+        # Tier A records carry no model field, so only the note can name the hosts (HC-97)
+        self.assertIn("rounds 4 to 10 and every re-asked task ran on OrcaRouter", more)
+        self.assertIn("has a new turn 0, run on OrcaRouter, so its ungated outcome is the new one.", more)
         self.assertNotIn("| m2 |", more)
 
     def test_main_omits_the_section_with_no_resumed_files(self):

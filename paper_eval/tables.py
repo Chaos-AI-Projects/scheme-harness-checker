@@ -273,7 +273,9 @@ CURVE_NOTE = ("Each gated r3 task that ended by rejection was resumed to 10 repa
               " a row, a checker error counting as a refusal as it does in the run; the"
               " false-reject table leaves out a task whose last check was a checker"
               " error. The resumed run replays each earlier program as a scheme block,"
-              " not the model's own reply text. Records with a model error are left out.")
+              " not the model's own reply text. Records with a model error are left out."
+              " A resumed task may have run on another host than its r3 run; the table"
+              " of which model ran each row names the host each part ran on.")
 
 
 def tier_b_cut(r10: dict, r3: dict | None, k: int) -> tuple[bool, bool | None]:

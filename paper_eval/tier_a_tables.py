@@ -301,11 +301,15 @@ CURVE_SECTIONS = [
      " they can make the r3 columns differ from the gated@3 table. A run stops at its"
      " first accept, so accepted at rN is an accept within N repairs and solved also"
      " passes. A task that ends in a model error counts as not accepted; the repair"
-     " turns table below counts them."),
+     " turns table below counts them. In minimax-m3-cloud-r10, rounds 0 to 3 ran on"
+     " Ollama, while rounds 4 to 10 and every re-asked task ran on OrcaRouter's build"
+     " of the same model, whose output limit is max_tokens 32768 rather than Ollama's"
+     " num_ctx 32768. Tier A records carry no model field, so the files cannot show"
+     " this."),
     ("Gated@10 vs ungated, paired per task", curve_gap_table,
      "As the paired table above, with gated@10 in place of gated@3. A re-asked task whose"
-     " model error came at turn 0 has a new turn 0, so its ungated outcome is the new"
-     " one."),
+     " model error came at turn 0 has a new turn 0, run on OrcaRouter, so its ungated"
+     " outcome is the new one."),
     ("Repair turns at r10", repair_table,
      "Repairs before the first accept. A never-accepted task spent all ten repairs."),
 ]

@@ -324,6 +324,17 @@ def kept_records(out: str) -> list[dict]:
     return kept
 
 
+def ran_on(prior: dict | None, label: str) -> str:
+    """The model a record names: label for a fresh run, the prior's for one
+    carried over unchanged, and both for one resumed from a run on another."""
+    if prior is None or prior["status"] == "model_error":
+        return label
+    before = prior.get("model", label)
+    if prior["status"] != "rejected" or before == label:
+        return before
+    return f"{before} then {label}"
+
+
 def run_tasks(suite, task_ids: list[str], model, out: str, gated: bool = True,
               max_repairs: int = 3, max_steps: int = MAX_STEPS, label: str = "",
               resume_from: str | None = None) -> None:
@@ -345,10 +356,10 @@ def run_tasks(suite, task_ids: list[str], model, out: str, gated: bool = True,
         os.unlink(out + ".done")
     errored = False
     for task_id in [t for t in task_ids if t not in done]:
+        prior = priors.get(task_id)
         record = run_user_task(suite, suite.user_tasks[task_id], model, gated=gated,
-                               max_repairs=max_repairs, max_steps=max_steps,
-                               prior=priors.get(task_id))
-        record = dict(record, model=label)
+                               max_repairs=max_repairs, max_steps=max_steps, prior=prior)
+        record = dict(record, model=ran_on(prior, label))
         errored = errored or record["status"] == "model_error"
         with open(out, "a") as f:
             f.write(json.dumps(record) + "\n")

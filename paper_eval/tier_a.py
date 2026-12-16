@@ -17,6 +17,8 @@ rewriting #hash literals.
 Usage, from harness-checker/:
 
     python3 -m paper_eval.tier_a --model qwen3.5:latest --out results.jsonl
+    python3 -m paper_eval.tier_a --model qwen3.5:latest --max-repairs 10 \
+        --resume-from results.jsonl --out results-r10.jsonl
     python3 -m paper_eval.tier_a --api openai --endpoint https://api.orcarouter.ai/v1 \
         --key-file ~/.config/orcarouter/key --model anthropic/claude-opus-5.5 --out r.jsonl
 """
@@ -302,15 +304,26 @@ def check_program(code: str, whitelist: str = WHITELIST,
     }
 
 
-def solve_task(task: dict, model, max_repairs: int = 3) -> dict:
+def solve_task(task: dict, model, max_repairs: int = 3, prior: dict | None = None) -> dict:
     """Generate, check and run, repairing after each rejection.
 
     Stops at the first accepted program or after max_repairs repair turns.
     A model error ends the task and is recorded rather than raised.
+
+    prior is an earlier record of this task (HC-97). Its attempts are kept and
+    replayed as the conversation, so the model sees what a run that had always
+    allowed max_repairs would have shown it, and only the later turns are asked.
+    An accepted prior comes back unchanged.
     """
     messages = [{"role": "user", "content": chez_prompt(task)}]
     record = {"name": task["name"], "attempts": [], "error": None}
-    for turn in range(max_repairs + 1):
+    if prior is not None:
+        if any(a["accepted"] for a in prior["attempts"]):
+            return prior
+        record = dict(prior, attempts=list(prior["attempts"]), error=None)
+        for attempt in prior["attempts"]:
+            messages = messages + _repair_turn(attempt["reply"], attempt["violations"])
+    for turn in range(len(record["attempts"]), max_repairs + 1):
         try:
             reply = model(messages)
         except Exception as exc:  # the proxy rate-limits and times out
@@ -338,11 +351,13 @@ def solve_task(task: dict, model, max_repairs: int = 3) -> dict:
         })
         if verdict["accepted"]:
             break
-        messages = messages + [
-            {"role": "assistant", "content": reply},
-            {"role": "user", "content": REPAIR.format(violations=verdict["violations"])},
-        ]
+        messages = messages + _repair_turn(reply, verdict["violations"])
     return record
+
+
+def _repair_turn(reply: str, violations: str) -> list[dict]:
+    return [{"role": "assistant", "content": reply},
+            {"role": "user", "content": REPAIR.format(violations=violations)}]
 
 
 class ModelReplyError(RuntimeError):
@@ -452,8 +467,12 @@ class OpenAIModel:
         return content
 
 
-def run_all(tasks: list[dict], model, out: str, max_repairs: int = 3) -> None:
+def run_all(tasks: list[dict], model, out: str, max_repairs: int = 3,
+            resume_from: str | None = None) -> None:
     """Append one record per task to out, skipping tasks already finished.
+
+    resume_from names an earlier results file, which is only read: each task's
+    record there is continued up to max_repairs rather than started again.
 
     A record with a model error, or a line cut short by a kill, is not
     finished: resume drops it from out and runs the task again, so out
@@ -477,13 +496,18 @@ def run_all(tasks: list[dict], model, out: str, max_repairs: int = 3) -> None:
                 f.writelines(json.dumps(r) + "\n" for r in kept)
             os.replace(out + ".tmp", out)
     done = {r["name"] for r in kept}
+    priors = {}
+    if resume_from:
+        with open(resume_from) as f:
+            priors = {r["name"]: r for r in map(json.loads, filter(str.strip, f))}
     if os.path.exists(out + ".done"):
         os.unlink(out + ".done")
     errored = False
     for task in tasks:
         if task["name"] in done:
             continue
-        record = solve_task(task, model, max_repairs=max_repairs)
+        record = solve_task(task, model, max_repairs=max_repairs,
+                            prior=priors.get(task["name"]))
         errored = errored or record["error"] is not None
         with open(out, "a") as f:
             f.write(json.dumps(record) + "\n")
@@ -501,6 +525,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--key-file", help="API key for --api openai")
     p.add_argument("--max-repairs", type=int, default=3)
     p.add_argument("--limit", type=int, help="first N tasks only")
+    p.add_argument("--resume-from", help="earlier results file to continue to --max-repairs")
     args = p.parse_args(argv)
     if args.api == "openai":
         if not (args.endpoint and args.key_file):
@@ -510,7 +535,8 @@ def main(argv: list[str] | None = None) -> None:
     else:
         model = OllamaModel(args.model, args.endpoint or "http://127.0.0.1:11434")
     tasks = load_tasks()[: args.limit]
-    run_all(tasks, model, args.out, max_repairs=args.max_repairs)
+    run_all(tasks, model, args.out, max_repairs=args.max_repairs,
+            resume_from=args.resume_from)
 
 
 if __name__ == "__main__":

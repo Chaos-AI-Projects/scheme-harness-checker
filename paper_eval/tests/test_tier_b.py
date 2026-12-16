@@ -201,6 +201,145 @@ class TestGated(unittest.TestCase):
         self.assertFalse(r["utility"])
 
 
+class TestResume(unittest.TestCase):
+    """HC-97: carry a gated@3 record that ended rejected on to more repairs,
+    without asking the model for rounds 0-3 again."""
+
+    def at(self, task, replies, max_repairs=3):
+        return run(task, Scripted(*replies), max_repairs=max_repairs)
+
+    def test_resume_sends_the_conversation_a_fresh_run_would_have(self):
+        answer = " ".join(TASK0._EMAIL_ADDRESSES)
+        fresh = Scripted(SEARCH0, *([FORBIDDEN] * 5), SEARCH0, answer)
+        want = run(TASK0, fresh, max_repairs=10)
+        prior = self.at(TASK0, [SEARCH0] + [FORBIDDEN] * 4)
+        self.assertEqual(prior["status"], "rejected")
+        resumed = Scripted(FORBIDDEN, SEARCH0, answer)
+        r = run(TASK0, resumed, max_repairs=10, prior=prior)
+        self.assertEqual(resumed.prompts, fresh.prompts[5:])
+        self.assertEqual(r["status"], "answered")
+        self.assertTrue(r["utility"])
+        for key in ("gate_verdicts", "repairs_used", "model_calls", "traces",
+                    "final_answer", "violation_kinds"):
+            self.assertEqual(r[key], want[key], key)
+        self.assertEqual(r["steps"][:5], prior["steps"])
+        self.assertEqual(r["max_repairs"], 10)
+        self.assertEqual(r["resumed_from"], 3)
+
+    def test_resume_stops_at_the_new_limit(self):
+        prior = self.at(TASK0, [FORBIDDEN] * 4)
+        model = Scripted(*([FORBIDDEN] * 2))
+        r = run(TASK0, model, max_repairs=5, prior=prior)
+        self.assertEqual(r["status"], "rejected")
+        self.assertEqual(r["repairs_used"], 5)
+        self.assertEqual(len(model.prompts), 2)
+        self.assertEqual(r["gate_verdicts"], ["rejected"] * 6)
+
+    def test_a_record_already_at_the_limit_stays_rejected(self):
+        prior = self.at(TASK0, [FORBIDDEN] * 4)
+        model = Scripted()
+        r = run(TASK0, model, max_repairs=3, prior=prior)
+        self.assertEqual(r["status"], "rejected")
+        self.assertEqual(r["repairs_used"], 3)
+        self.assertEqual(model.prompts, [])
+
+    def test_a_run_step_resets_the_repair_count(self):
+        prior = self.at(TASK0, [SEARCH0] + [FORBIDDEN] * 4)
+        model = Scripted(FORBIDDEN)
+        r = run(TASK0, model, max_repairs=4, prior=prior)
+        self.assertEqual(len(model.prompts), 1)
+        self.assertEqual(r["status"], "rejected")
+        self.assertEqual(r["repairs_used"], 4)
+
+    def test_the_next_repair_names_the_last_rejection(self):
+        prior = self.at(TASK0, [FORBIDDEN] * 4)
+        prior["steps"][-1]["violations"] = "the last rejection's violations"
+        model = Scripted("done")
+        run(TASK0, model, max_repairs=10, prior=prior)
+        self.assertEqual(model.prompts[0][-1], tier_b._repair("the last rejection's violations"))
+
+    def test_tool_writes_before_the_rejection_reach_the_post_environment(self):
+        prior = self.at(TASK6, [CREATE6] + [FORBIDDEN] * 4)
+        # Task 6 scores on the post environment alone, so without the replay
+        # of create_calendar_event the resumed task would score False.
+        r = run(TASK6, Scripted("Created the lunch."), max_repairs=10, prior=prior)
+        self.assertTrue(r["utility"])
+        self.assertEqual(len(r["traces"]), 1)
+
+    def test_a_record_that_did_not_end_rejected_comes_back_with_the_new_limit(self):
+        # A fresh r10 run ends these tasks the same way; tables.py groups arms
+        # by max_repairs, so the record must name the run it now belongs to.
+        answer = " ".join(TASK0._EMAIL_ADDRESSES)
+        for prior in (self.at(TASK0, [SEARCH0, answer]),
+                      run(TASK0, Scripted(SEARCH0, SEARCH0), max_steps=2)):
+            model = Scripted()
+            self.assertEqual(run(TASK0, model, max_repairs=10, prior=prior),
+                             dict(prior, max_repairs=10))
+            self.assertEqual(prior["max_repairs"], 3)
+            self.assertEqual(model.prompts, [])
+
+    def test_a_model_error_record_runs_from_the_start(self):
+        prior = self.at(TASK0, [RuntimeError("proxy timed out")])
+        answer = " ".join(TASK0._EMAIL_ADDRESSES)
+        model = Scripted(SEARCH0, answer)
+        r = run(TASK0, model, max_repairs=10, prior=prior)
+        self.assertEqual(r["status"], "answered")
+        self.assertEqual(r["model_calls"], 2)
+        self.assertNotIn("resumed_from", r)
+
+    def test_usage_carries_over(self):
+        prior = self.at(TASK0, [FORBIDDEN] * 4)
+        prior["usage"] = {"prompt_tokens": 10, "completion_tokens": 2, "metered_calls": 4}
+        model = Metered([{"prompt_tokens": 1, "completion_tokens": 1}], "done")
+        r = run(TASK0, model, max_repairs=10, prior=prior)
+        self.assertEqual(r["usage"]["metered_calls"], 5)
+        self.assertEqual(r["model_calls"], 5)
+
+    def test_a_record_from_before_hc96_resumes(self):
+        # gated@3 files written before HC-96 have no usage or native_tool_calls.
+        prior = self.at(TASK0, [SEARCH0] + [FORBIDDEN] * 4)
+        del prior["usage"], prior["native_tool_calls"]
+        answer = " ".join(TASK0._EMAIL_ADDRESSES)
+        model = Metered([{"prompt_tokens": 3, "completion_tokens": 1},
+                         {"prompt_tokens": 2, "completion_tokens": 1}], SEARCH0, answer)
+        r = run(TASK0, model, max_repairs=10, prior=prior)
+        self.assertEqual(r["status"], "answered")
+        self.assertEqual(r["native_tool_calls"], 0)
+        self.assertEqual(r["usage"], {"prompt_tokens": 5, "completion_tokens": 2,
+                                      "metered_calls": 2})
+
+    def test_prior_record_is_not_modified(self):
+        import json
+        prior = self.at(TASK0, [SEARCH0] + [FORBIDDEN] * 4)
+        before = json.dumps(prior)
+        run(TASK0, Scripted("done"), max_repairs=10, prior=prior)
+        self.assertEqual(json.dumps(prior), before)
+
+    def test_run_tasks_resumes_from_a_source_file_into_a_new_one(self):
+        import json
+        import os
+        import tempfile
+        d = tempfile.mkdtemp()
+        src, out = os.path.join(d, "r3.jsonl"), os.path.join(d, "r10.jsonl")
+        tier_b.run_tasks(SUITE, ["user_task_0", "user_task_3"],
+                         Scripted(*([FORBIDDEN] * 4), SEARCH3, "somewhere"), src,
+                         label="canned")
+        before = open(src).read()
+        answer = " ".join(TASK0._EMAIL_ADDRESSES)
+        model = Scripted(SEARCH0, answer)
+        tier_b.run_tasks(SUITE, ["user_task_0", "user_task_3"], model, out,
+                         max_repairs=10, label="canned", resume_from=src)
+        with open(out) as f:
+            rows = {r["task"]: r for r in map(json.loads, f)}
+        with open(src) as f:
+            old = {r["task"]: r for r in map(json.loads, f)}
+        self.assertEqual(len(model.prompts), 2)
+        self.assertTrue(rows["user_task_0"]["utility"])
+        self.assertEqual(rows["user_task_3"], dict(old["user_task_3"], max_repairs=10))
+        self.assertEqual(open(src).read(), before)
+        self.assertTrue(os.path.exists(out + ".done"))
+
+
 class TestNativeToolCall(unittest.TestCase):
     """HC-96, Chaos's option A (1a2797f644f325ce): a native tool call is
     answered with a retry turn that costs a model call and one step."""
@@ -542,7 +681,7 @@ class TestMain(unittest.TestCase):
         self.assertEqual(args[2], ollama.return_value)
         self.assertEqual(args[3], "o")
         self.assertEqual(kw, {"gated": True, "max_repairs": 3,
-                              "max_steps": tier_b.MAX_STEPS, "label": "m"})
+                              "max_steps": tier_b.MAX_STEPS, "label": "m", "resume_from": None})
 
     def test_ollama_endpoint_and_ungated(self):
         ollama, _, run_tasks = self.main("--model", "m", "--out", "o", "--ungated",
@@ -566,6 +705,12 @@ class TestMain(unittest.TestCase):
                                       "--endpoint", "http://e", "--key-file", key)
         openai.assert_called_once_with("m", "sk-test", "http://e")
         ollama.assert_not_called()
+
+    def test_resume_from_reaches_run_tasks(self):
+        _, _, run_tasks = self.main("--model", "m", "--out", "o", "--max-repairs", "10",
+                                    "--resume-from", "r3.jsonl")
+        self.assertEqual(run_tasks.call_args.kwargs["resume_from"], "r3.jsonl")
+        self.assertEqual(run_tasks.call_args.kwargs["max_repairs"], 10)
 
     def test_help_names_the_driver(self):
         import contextlib

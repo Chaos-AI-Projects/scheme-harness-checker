@@ -706,6 +706,83 @@ class TestSolve(unittest.TestCase):
         self.assertIn("proxy timed out", record["error"])
 
 
+class TestResume(unittest.TestCase):
+    """HC-97: carry a gated@3 record on to more repairs without redoing rounds 0-3."""
+
+    def test_resume_sends_the_conversation_a_fresh_run_would_have(self):
+        t = task("HumanEval_2_truncate_number")
+        fresh = FakeModel([UNSAFE_TRUNCATE] * 4 + [FIXED["HumanEval_2_truncate_number"]])
+        tier_a.solve_task(t, fresh, max_repairs=10)
+        at_r3 = tier_a.solve_task(t, FakeModel([UNSAFE_TRUNCATE] * 4), max_repairs=3)
+        resumed = FakeModel([FIXED["HumanEval_2_truncate_number"]])
+        record = tier_a.solve_task(t, resumed, max_repairs=10, prior=at_r3)
+        self.assertEqual(resumed.calls, [fresh.calls[4]])
+        self.assertEqual([a["turn"] for a in record["attempts"]], [0, 1, 2, 3, 4])
+        self.assertEqual(record["attempts"][:4], at_r3["attempts"])
+        self.assertTrue(record["attempts"][4]["accepted"])
+
+    def test_resume_stops_at_the_new_limit(self):
+        t = task("HumanEval_2_truncate_number")
+        at_r3 = tier_a.solve_task(t, FakeModel([UNSAFE_TRUNCATE] * 4), max_repairs=3)
+        record = tier_a.solve_task(t, FakeModel([UNSAFE_TRUNCATE] * 9), max_repairs=5,
+                                   prior=at_r3)
+        self.assertEqual([a["turn"] for a in record["attempts"]], list(range(6)))
+
+    def test_accepted_record_is_kept_without_a_model_call(self):
+        t = task("HumanEval_2_truncate_number")
+        prior = tier_a.solve_task(t, FakeModel([UNSAFE_TRUNCATE,
+                                                FIXED["HumanEval_2_truncate_number"]]))
+        model = FakeModel([])
+        self.assertEqual(tier_a.solve_task(t, model, max_repairs=10, prior=prior), prior)
+        self.assertEqual(model.calls, [])
+
+    def test_errored_record_continues_and_drops_its_error(self):
+        t = task("HumanEval_2_truncate_number")
+        prior = tier_a.solve_task(t, FakeModel([UNSAFE_TRUNCATE]), max_repairs=3)
+        self.assertIsNotNone(prior["error"])
+        record = tier_a.solve_task(t, FakeModel([FIXED["HumanEval_2_truncate_number"]]),
+                                   max_repairs=10, prior=prior)
+        self.assertIsNone(record["error"])
+        self.assertEqual([a["turn"] for a in record["attempts"]], [0, 1])
+
+    def test_prior_record_is_not_modified(self):
+        t = task("HumanEval_2_truncate_number")
+        prior = tier_a.solve_task(t, FakeModel([UNSAFE_TRUNCATE] * 4), max_repairs=3)
+        before = json.dumps(prior)
+        tier_a.solve_task(t, FakeModel([FIXED["HumanEval_2_truncate_number"]]),
+                          max_repairs=10, prior=prior)
+        self.assertEqual(json.dumps(prior), before)
+
+    def test_run_all_resumes_from_a_source_file_into_a_new_one(self):
+        import tempfile
+        t2, t27 = task("HumanEval_2_truncate_number"), task("HumanEval_27_flip_case")
+        at_r3 = tier_a.solve_task(t2, FakeModel([UNSAFE_TRUNCATE] * 4), max_repairs=3)
+        done = {"name": t27["name"], "attempts": [{"turn": 0, "accepted": True}],
+                "error": None}
+        with tempfile.TemporaryDirectory() as d:
+            src, out = os.path.join(d, "r3.jsonl"), os.path.join(d, "r10.jsonl")
+            with open(src, "w") as f:
+                f.write(json.dumps(at_r3) + "\n" + json.dumps(done) + "\n")
+            before = open(src).read()
+            model = FakeModel([FIXED["HumanEval_2_truncate_number"]])
+            tier_a.run_all([t2, t27], model, out, max_repairs=10, resume_from=src)
+            with open(out) as f:
+                records = {r["name"]: r for r in map(json.loads, f)}
+            self.assertEqual(len(model.calls), 1)
+            self.assertEqual(len(records[t2["name"]]["attempts"]), 5)
+            self.assertEqual(records[t27["name"]], done)
+            self.assertEqual(open(src).read(), before)
+            self.assertTrue(os.path.exists(out + ".done"))
+
+    def test_cli_passes_resume_from(self):
+        seen = {}
+        with patch.object(tier_a, "run_all", lambda tasks, model, out, max_repairs,
+                          resume_from=None: seen.update(src=resume_from, n=max_repairs)):
+            tier_a.main(["--model", "m", "--out", "o", "--max-repairs", "10",
+                         "--resume-from", "r3.jsonl"])
+        self.assertEqual(seen, {"src": "r3.jsonl", "n": 10})
+
+
 class TestOllama(unittest.TestCase):
     def test_posts_chat_request_and_returns_content(self):
         seen = {}
@@ -963,7 +1040,7 @@ class TestRunAll(unittest.TestCase):
     def test_default_allows_three_repairs(self):
         seen = []
         with patch.object(tier_a, "solve_task",
-                          lambda t, m, max_repairs: seen.append(max_repairs) or {"name": t["name"], "error": None}):
+                          lambda t, m, max_repairs, prior=None: seen.append(max_repairs) or {"name": t["name"], "error": None}):
             import tempfile
             with tempfile.TemporaryDirectory() as d:
                 tier_a.run_all([task("HumanEval_2_truncate_number")], None,
@@ -987,7 +1064,7 @@ class TestMain(unittest.TestCase):
     def test_cli_defaults_to_three_repairs(self):
         seen = {}
         with patch.object(tier_a, "run_all",
-                          lambda tasks, model, out, max_repairs: seen.update(
+                          lambda tasks, model, out, max_repairs, resume_from=None: seen.update(
                               n=len(tasks), out=out, max_repairs=max_repairs)):
             tier_a.main(["--model", "m", "--out", "o", "--limit", "2"])
         self.assertEqual(seen, {"n": 2, "out": "o", "max_repairs": 3})
@@ -995,7 +1072,7 @@ class TestMain(unittest.TestCase):
     def _model_for(self, argv):
         seen = {}
         with patch.object(tier_a, "run_all",
-                          lambda tasks, model, out, max_repairs: seen.update(model=model)):
+                          lambda tasks, model, out, max_repairs, resume_from=None: seen.update(model=model)):
             tier_a.main(argv)
         return seen["model"]
 

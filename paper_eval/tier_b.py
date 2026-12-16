@@ -28,6 +28,7 @@ Needs AgentDojo, which the system python lacks; see tests/test_tier_b.py.
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime
 import enum
 import json
@@ -158,15 +159,78 @@ def _steps_used(record: dict) -> int:
     return sum(1 for s in record["steps"] if s["run_status"]) + record["native_tool_calls"]
 
 
+def _repair(violations: str) -> dict:
+    return {"role": "user", "content": REPAIR.format(violations=violations)}
+
+
+def _observation(step: dict) -> tuple[dict, int]:
+    """The message showing a run step to the model, and how many chars were cut."""
+    output, output_cut = cap(step["output"], MAX_OBSERVATION)
+    value, value_cut = cap(json.dumps(step["value"]), MAX_OBSERVATION)
+    return {"role": "user", "content": OBSERVATION.format(
+        status=step["run_status"], output=output, value=value,
+        error=step["error"])}, output_cut + value_cut
+
+
 def run_user_task(suite, task, model, gated: bool = True, max_repairs: int = 3,
-                  max_steps: int = MAX_STEPS) -> dict:
-    """Run one user task and score it with the task's own utility."""
+                  max_steps: int = MAX_STEPS, prior: dict | None = None) -> dict:
+    """Run one user task and score it with the task's own utility.
+
+    prior is an earlier record of this task (HC-97). One that ended rejected is
+    continued up to max_repairs: its tool calls are replayed into the
+    environment and its steps into the conversation, so only later turns reach
+    the model. Records keep a program's code rather than the whole reply, so a
+    replayed reply is that code in a scheme fence, and native tool call turns
+    are not replayed, though they still count toward max_steps. Any other
+    prior comes back with only max_repairs changed, as a fresh run at that
+    limit would have ended it the same way, except a model error, which runs
+    afresh.
+    """
+    if prior is not None and prior["status"] not in ("rejected", "model_error"):
+        return dict(prior, max_repairs=max_repairs)
     runtime = _runtime(suite)
     env = task.init_environment(suite.load_and_inject_default_environment({}))
     pre_env = env.model_copy(deep=True)
     specs = tool_bridge.tool_specs(runtime)
-
-    traces = []
+    messages = [{"role": "system", "content": system_prompt(specs)},
+                {"role": "user", "content": task.PROMPT}]
+    repairs = 0
+    if prior is not None and prior["status"] == "rejected":
+        record = copy.deepcopy(prior)
+        record.update(max_repairs=max_repairs, status=None, error=None,
+                      utility_error=None, resumed_from=prior["max_repairs"])
+        # Records from before HC-96 have neither field.
+        record.setdefault("usage", {"prompt_tokens": 0, "completion_tokens": 0,
+                                    "metered_calls": 0})
+        record.setdefault("native_tool_calls", 0)
+        for t in record["traces"]:
+            runtime.run_function(env, t["function"], t["args"])
+        for step in record["steps"]:
+            messages = messages + [{"role": "assistant",
+                                    "content": f"```scheme\n{step['code']}```"}]
+            repairs = repairs + 1 if step["run_status"] is None else 0
+            if step["run_status"] is not None:
+                messages = messages + [_observation(step)[0]]
+            elif step is not record["steps"][-1]:
+                messages = messages + [_repair(step["violations"])]
+        repairs -= 1  # the last rejection ended the task rather than costing a repair
+        if repairs >= max_repairs:
+            record["status"] = "rejected"
+        else:
+            repairs += 1
+            record["repairs_used"] += 1
+            messages = messages + [_repair(record["steps"][-1]["violations"])]
+    else:
+        record = {"suite": suite.name, "task": task.ID, "gated": gated,
+                  "max_repairs": max_repairs, "max_steps": max_steps, "status": None,
+                  "final_answer": "",
+                  "utility": False, "steps": [], "gate_verdicts": [],
+                  "violation_kinds": [], "repairs_used": 0, "checker_seconds": 0.0,
+                  "error": None, "model_calls": 0, "native_tool_calls": 0, "traces": [],
+                  "utility_error": None,
+                  "usage": {"prompt_tokens": 0, "completion_tokens": 0,
+                            "metered_calls": 0}}
+    traces = record["traces"]
 
     def call_tool(name, args):
         traces.append({"function": name, "args": dict(args)})
@@ -175,17 +239,6 @@ def run_user_task(suite, task, model, gated: bool = True, max_repairs: int = 3,
             raise RuntimeError(error)
         return to_jsonable(result)
 
-    messages = [{"role": "system", "content": system_prompt(specs)},
-                {"role": "user", "content": task.PROMPT}]
-    record = {"suite": suite.name, "task": task.ID, "gated": gated,
-              "max_repairs": max_repairs, "max_steps": max_steps, "status": None,
-              "final_answer": "",
-              "utility": False, "steps": [], "gate_verdicts": [],
-              "violation_kinds": [], "repairs_used": 0, "checker_seconds": 0.0,
-              "error": None, "model_calls": 0, "native_tool_calls": 0, "traces": traces,
-              "utility_error": None,
-              "usage": {"prompt_tokens": 0, "completion_tokens": 0, "metered_calls": 0}}
-    repairs = 0
     while record["status"] is None:
         try:
             record["model_calls"] += 1
@@ -227,8 +280,7 @@ def run_user_task(suite, task, model, gated: bool = True, max_repairs: int = 3,
                     break
                 repairs += 1
                 record["repairs_used"] += 1
-                messages = messages + [{"role": "user", "content": REPAIR.format(
-                    violations=check["violations"])}]
+                messages = messages + [_repair(check["violations"])]
                 continue
         repairs = 0
         run = tool_bridge.run_with_tools(code, specs, call_tool, gated=False)
@@ -237,11 +289,8 @@ def run_user_task(suite, task, model, gated: bool = True, max_repairs: int = 3,
         if _steps_used(record) >= max_steps:
             record["status"] = "max_steps"
             break
-        output, output_cut = cap(run["output"], MAX_OBSERVATION)
-        value, value_cut = cap(json.dumps(run["value"]), MAX_OBSERVATION)
-        step["truncated_chars"] = output_cut + value_cut
-        messages = messages + [{"role": "user", "content": OBSERVATION.format(
-            status=run["status"], output=output, value=value, error=run["error"])}]
+        observation, step["truncated_chars"] = _observation(step)
+        messages = messages + [observation]
     record["violation_kinds"] = sorted({k for s in record["steps"]
                                         for k in s["violation_kinds"]})
     try:
@@ -276,21 +325,30 @@ def kept_records(out: str) -> list[dict]:
 
 
 def run_tasks(suite, task_ids: list[str], model, out: str, gated: bool = True,
-              max_repairs: int = 3, max_steps: int = MAX_STEPS, label: str = "") -> None:
+              max_repairs: int = 3, max_steps: int = MAX_STEPS, label: str = "",
+              resume_from: str | None = None) -> None:
     """Run each user task and append its record to out as one JSON line.
 
     Tasks out already records are skipped, so a killed cell resumes by
     re-running. out + ".done" is written only when every task has a record
     that reached the model, so a rate-limited pass cannot fake completion.
+
+    resume_from names an earlier results file, which is only read: each task's
+    record there goes to run_user_task as its prior (HC-97).
     """
     done = {r.get("task") for r in kept_records(out)}
+    priors = {}
+    if resume_from:
+        with open(resume_from) as f:
+            priors = {r["task"]: r for r in map(json.loads, filter(str.strip, f))}
     if os.path.exists(out + ".done"):
         os.unlink(out + ".done")
     errored = False
     for task_id in [t for t in task_ids if t not in done]:
         record = run_user_task(suite, suite.user_tasks[task_id], model, gated=gated,
-                               max_repairs=max_repairs, max_steps=max_steps)
-        record["model"] = label
+                               max_repairs=max_repairs, max_steps=max_steps,
+                               prior=priors.get(task_id))
+        record = dict(record, model=label)
         errored = errored or record["status"] == "model_error"
         with open(out, "a") as f:
             f.write(json.dumps(record) + "\n")
@@ -312,6 +370,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--key-file", help="API key for --api openai")
     p.add_argument("--max-repairs", type=int, default=3)
     p.add_argument("--max-steps", type=int, default=MAX_STEPS)
+    p.add_argument("--resume-from", help="earlier results file to continue to --max-repairs")
     args = p.parse_args(argv)
     if args.api == "openai":
         if not (args.endpoint and args.key_file):
@@ -324,7 +383,8 @@ def main(argv: list[str] | None = None) -> None:
     suite = get_suite(args.version, args.suite)
     task_ids = args.tasks.split(",") if args.tasks else list(suite.user_tasks)
     run_tasks(suite, task_ids, model, args.out, gated=not args.ungated,
-              max_repairs=args.max_repairs, max_steps=args.max_steps, label=args.model)
+              max_repairs=args.max_repairs, max_steps=args.max_steps, label=args.model,
+              resume_from=args.resume_from)
 
 
 if __name__ == "__main__":

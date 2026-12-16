@@ -411,7 +411,9 @@ class OpenAIModel:
     HC-56 runs the frontier model through OrcaRouter this way. Opus 5.5 has
     no temperature parameter, yet OrcaRouter answered a request carrying it
     on 2026-12-14, so the router drops it: those runs sample at the model's
-    default and are not deterministic.
+    default and are not deterministic. api.anthropic.com refuses the field
+    instead (400 "`temperature` is deprecated for this model", MS-695), so
+    temperature=None leaves it out of the body.
     max_tokens caps the reply alone, thinking included, where Ollama's
     num_ctx caps prompt and reply together.
     last_usage is the router's token usage for the last call, or None when
@@ -420,21 +422,21 @@ class OpenAIModel:
     """
 
     def __init__(self, name: str, key: str, endpoint: str = "https://api.openai.com/v1",
-                 timeout: int = 600):
+                 timeout: int = 600, temperature: int | None = 0):
         self.name = name
         self.key = key
         self.endpoint = endpoint.rstrip("/")
         self.timeout = timeout
+        self.temperature = temperature
         self.last_usage = None
 
     def __call__(self, messages: list[dict]) -> str:
         self.last_usage = None
-        body = json.dumps({
-            "model": self.name,
-            "messages": messages,
-            "temperature": 0,
-            "max_tokens": NUM_CTX,
-        }).encode()
+        fields = {"model": self.name, "messages": messages}
+        if self.temperature is not None:
+            fields["temperature"] = self.temperature
+        fields["max_tokens"] = NUM_CTX
+        body = json.dumps(fields).encode()
         req = urllib.request.Request(
             self.endpoint + "/chat/completions", data=body,
             headers={"Content-Type": "application/json",
@@ -465,6 +467,11 @@ class OpenAIModel:
         if not content.strip():
             raise ModelReplyError("empty reply")
         return content
+
+
+def no_temperature_kwargs(args) -> dict:
+    """OpenAIModel keywords for --no-temperature; empty when the flag is off."""
+    return {"temperature": None} if args.no_temperature else {}
 
 
 def run_all(tasks: list[dict], model, out: str, max_repairs: int = 3,
@@ -523,6 +530,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--api", choices=["ollama", "openai"], default="ollama")
     p.add_argument("--endpoint", help="default http://127.0.0.1:11434 for ollama")
     p.add_argument("--key-file", help="API key for --api openai")
+    p.add_argument("--no-temperature", action="store_true",
+                   help="send no temperature field (--api openai only), for a model that refuses one")
     p.add_argument("--max-repairs", type=int, default=3)
     p.add_argument("--limit", type=int, help="first N tasks only")
     p.add_argument("--resume-from", help="earlier results file to continue to --max-repairs")
@@ -531,8 +540,11 @@ def main(argv: list[str] | None = None) -> None:
         if not (args.endpoint and args.key_file):
             p.error("--api openai needs --endpoint and --key-file")
         with open(args.key_file) as f:
-            model = OpenAIModel(args.model, f.read().strip(), args.endpoint)
+            model = OpenAIModel(args.model, f.read().strip(), args.endpoint,
+                                **no_temperature_kwargs(args))
     else:
+        if args.no_temperature:
+            p.error("--no-temperature needs --api openai")
         model = OllamaModel(args.model, args.endpoint or "http://127.0.0.1:11434")
     tasks = load_tasks()[: args.limit]
     run_all(tasks, model, args.out, max_repairs=args.max_repairs,

@@ -734,6 +734,20 @@ class TestMain(unittest.TestCase):
         openai.assert_called_once_with("m", "sk-test", "http://e")
         ollama.assert_not_called()
 
+    def test_no_temperature_reaches_the_openai_model(self):
+        import os
+        import tempfile
+        key = os.path.join(tempfile.mkdtemp(), "key")
+        with open(key, "w") as f:
+            f.write("sk-test\n")
+        _, openai, _ = self.main("--model", "m", "--out", "o", "--api", "openai",
+                                 "--endpoint", "http://e", "--key-file", key,
+                                 "--no-temperature")
+        openai.assert_called_once_with("m", "sk-test", "http://e", temperature=None)
+
+    def test_no_temperature_is_refused_for_ollama(self):
+        self.rejects("--model", "m", "--out", "o", "--no-temperature")
+
     def test_resume_from_reaches_run_tasks(self):
         _, _, run_tasks = self.main("--model", "m", "--out", "o", "--max-repairs", "10",
                                     "--resume-from", "r3.jsonl")

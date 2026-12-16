@@ -379,6 +379,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--api", choices=["ollama", "openai"], default="ollama")
     p.add_argument("--endpoint", help="default http://127.0.0.1:11434 for ollama")
     p.add_argument("--key-file", help="API key for --api openai")
+    p.add_argument("--no-temperature", action="store_true",
+                   help="send no temperature field (--api openai only), for a model that refuses one")
     p.add_argument("--max-repairs", type=int, default=3)
     p.add_argument("--max-steps", type=int, default=MAX_STEPS)
     p.add_argument("--resume-from", help="earlier results file to continue to --max-repairs")
@@ -387,8 +389,11 @@ def main(argv: list[str] | None = None) -> None:
         if not (args.endpoint and args.key_file):
             p.error("--api openai needs --endpoint and --key-file")
         with open(args.key_file) as f:
-            model = tier_a.OpenAIModel(args.model, f.read().strip(), args.endpoint)
+            model = tier_a.OpenAIModel(args.model, f.read().strip(), args.endpoint,
+                                       **tier_a.no_temperature_kwargs(args))
     else:
+        if args.no_temperature:
+            p.error("--no-temperature needs --api openai")
         model = tier_a.OllamaModel(args.model, args.endpoint or "http://127.0.0.1:11434")
     from agentdojo.task_suite.load_suites import get_suite
     suite = get_suite(args.version, args.suite)

@@ -855,6 +855,28 @@ class TestOpenAI(unittest.TestCase):
             "max_tokens": 32768,
         })
 
+    def _body(self, model):
+        seen = {}
+
+        def fake_urlopen(req, timeout):
+            seen["body"] = json.loads(req.data)
+            return io.BytesIO(json.dumps({"choices": [{
+                "message": {"content": "(x)"}, "finish_reason": "stop"}]}).encode())
+
+        with patch("urllib.request.urlopen", fake_urlopen):
+            model([{"role": "user", "content": "hi"}])
+        return seen["body"]
+
+    def test_a_none_temperature_is_left_out_of_the_body(self):
+        # MS-695: api.anthropic.com answers 400 "`temperature` is deprecated
+        # for this model" to Opus 5.5 with temperature 0.
+        body = self._body(tier_a.OpenAIModel("claude-opus-5-5", "k", temperature=None))
+        self.assertNotIn("temperature", body)
+        self.assertEqual(body["max_tokens"], 32768)
+
+    def test_temperature_defaults_to_zero(self):
+        self.assertEqual(self._body(tier_a.OpenAIModel("m", "k"))["temperature"], 0)
+
     def _reply(self, choice):
         model = tier_a.OpenAIModel("m", "k")
         resp = lambda req, timeout: io.BytesIO(json.dumps({"choices": [choice]}).encode())
@@ -1094,6 +1116,25 @@ class TestMain(unittest.TestCase):
         self.assertEqual(model.name, "anthropic/claude-opus-5.5")
         self.assertEqual(model.key, "sk-abc")
         self.assertEqual(model.endpoint, "https://api.orcarouter.ai/v1")
+
+    def test_no_temperature_builds_a_model_that_sends_none(self):
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".key") as f:
+            f.write("sk-abc\n")
+            f.flush()
+            base = ["--model", "claude-opus-5-5", "--out", "o", "--api", "openai",
+                    "--endpoint", "https://api.anthropic.com/v1", "--key-file", f.name]
+            self.assertEqual(self._model_for(base).temperature, 0)
+            self.assertIsNone(self._model_for(base + ["--no-temperature"]).temperature)
+
+    def test_no_temperature_is_refused_for_ollama(self):
+        # The Ollama path always sends temperature 0; a flag it ignored would
+        # label a run as unset-temperature when it was not.
+        with patch("paper_eval.tier_a.run_all"), \
+                patch("sys.stderr", io.StringIO()), \
+                self.assertRaises(SystemExit) as cm:
+            tier_a.main(["--model", "m", "--out", "o", "--no-temperature"])
+        self.assertEqual(cm.exception.code, 2)
 
     def test_openai_api_needs_endpoint_and_key_file(self):
         # run_all is stubbed so a parse that wrongly succeeds calls no model.

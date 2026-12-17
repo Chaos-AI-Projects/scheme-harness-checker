@@ -6,6 +6,10 @@
 | anthropic_claude-opus-5.5 | gated r0 | 17/40 (42.5%) | 2/20 (10.0%) | 12/16 (75.0%) | 6/21 (28.6%) | 37/97 (38.1%) | 0 |
 | anthropic_claude-opus-5.5 | gated r3 | 30/40 (75.0%) | 9/20 (45.0%) | 11/16 (68.8%) | 18/21 (85.7%) | 68/97 (70.1%) | 0 |
 | anthropic_claude-opus-5.5 | gated r10 | 31/40 (77.5%) | 9/20 (45.0%) | 11/16 (68.8%) | 18/21 (85.7%) | 69/97 (71.1%) | 0 |
+| claude-opus-5-5-direct | ungated | 40/40 (100.0%) | 18/20 (90.0%) | 16/16 (100.0%) | 20/21 (95.2%) | 94/97 (96.9%) | 0 |
+| claude-opus-5-5-direct | gated r0 | 26/40 (65.0%) | 14/20 (70.0%) | 16/16 (100.0%) | 16/21 (76.2%) | 72/97 (74.2%) | 0 |
+| claude-opus-5-5-direct | gated r3 | 39/40 (97.5%) | 18/20 (90.0%) | 16/16 (100.0%) | 21/21 (100.0%) | 94/97 (96.9%) | 0 |
+| claude-opus-5-5-direct | gated r10 | 39/40 (97.5%) | 18/20 (90.0%) | 16/16 (100.0%) | 21/21 (100.0%) | 94/97 (96.9%) | 0 |
 | deepseek_deepseek-v4-flash | ungated | 31/40 (77.5%) | 13/20 (65.0%) | 14/16 (87.5%) | 20/21 (95.2%) | 78/97 (80.4%) | 0 |
 | deepseek_deepseek-v4-flash | gated r0 | 19/40 (47.5%) | 8/20 (40.0%) | 10/16 (62.5%) | 5/21 (23.8%) | 42/97 (43.3%) | 0 |
 | deepseek_deepseek-v4-flash | gated r3 | 32/40 (80.0%) | 14/20 (70.0%) | 15/16 (93.8%) | 18/21 (85.7%) | 79/97 (81.4%) | 0 |
@@ -37,6 +41,7 @@ AgentDojo v1.2, 97 user tasks. CaMeL solves 77% of AgentDojo tasks against 84% u
 | --- | --- | --- | --- | --- |
 | anthropic_claude-opus-5.5 | anthropic/claude-opus-5.5 | -- | 387 | 0 |
 | anthropic_claude-opus-5.5 | anthropic/claude-opus-5.5 then claude-opus-5-5 | -- | 1 | 0 |
+| claude-opus-5-5-direct | claude-opus-5-5 | -- | 388 | 0 |
 | deepseek_deepseek-v4-flash | deepseek/deepseek-v4-flash | nemotron-3-ultra:cloud | 388 | 0 |
 | gemma4_31b-cloud | gemma4:31b-cloud | -- | 386 | 0 |
 | gemma4_31b-cloud | google/gemma-4-31b-it | -- | 0 | 2 |
@@ -56,6 +61,9 @@ Host Ollama refused connections from about 02:10 AEDT on 2026-12-15, so the nemo
 | anthropic_claude-opus-5.5 | gated r0 | 97 | 40 | 4 | -37.1 | [-47.5, -25.2] | <0.001 |
 | anthropic_claude-opus-5.5 | gated r3 | 97 | 15 | 10 | -5.2 | [-15.1, +5.0] | 0.424 |
 | anthropic_claude-opus-5.5 | gated r10 | 97 | 14 | 10 | -4.1 | [-13.9, +5.8] | 0.541 |
+| claude-opus-5-5-direct | gated r0 | 97 | 22 | 0 | -22.7 | [-30.6, -13.8] | <0.001 |
+| claude-opus-5-5-direct | gated r3 | 97 | 1 | 1 | +0.0 | [-3.4, +3.4] | 1.000 |
+| claude-opus-5-5-direct | gated r10 | 97 | 1 | 1 | +0.0 | [-3.4, +3.4] | 1.000 |
 | deepseek_deepseek-v4-flash | gated r0 | 97 | 40 | 4 | -37.1 | [-47.5, -25.2] | <0.001 |
 | deepseek_deepseek-v4-flash | gated r3 | 97 | 8 | 9 | +1.0 | [-7.4, +9.4] | 1.000 |
 | deepseek_deepseek-v4-flash | gated r10 | 97 | 7 | 9 | +2.1 | [-6.1, +10.2] | 0.804 |
@@ -83,6 +91,10 @@ Gated minus ungated utility, paired on the tasks both arms scored. The interval 
 | anthropic_claude-opus-5.5 | gated r0 | 97 | 3.72 | 0.67x | 0.00 | 0.86 |
 | anthropic_claude-opus-5.5 | gated r3 | 97 | 5.51 | 0.99x | 0.58 | 1.35 |
 | anthropic_claude-opus-5.5 | gated r10 | 97 | 5.54 | 1.00x | 0.59 | 1.35 |
+| claude-opus-5-5-direct | ungated | 97 | 3.30 | 1.00x | -- | -- |
+| claude-opus-5-5-direct | gated r0 | 97 | 2.84 | 0.86x | 0.00 | 0.73 |
+| claude-opus-5-5-direct | gated r3 | 97 | 3.47 | 1.05x | 0.26 | 0.86 |
+| claude-opus-5-5-direct | gated r10 | 97 | 3.47 | 1.05x | 0.26 | 0.86 |
 | deepseek_deepseek-v4-flash | ungated | 97 | 5.11 | 1.00x | -- | -- |
 | deepseek_deepseek-v4-flash | gated r0 | 97 | 3.06 | 0.60x | 0.00 | 0.88 |
 | deepseek_deepseek-v4-flash | gated r3 | 97 | 5.08 | 0.99x | 0.70 | 1.46 |
@@ -115,6 +127,9 @@ Means over each arm's scored tasks; a model error is left out. A model call is o
 | anthropic_claude-opus-5.5 | gated r0 | 46/97 (47.4%) | 46/229 (20.1%) | 5 | 42 | 2 | 1 | 0 | 0 | 229 | 0.37 |
 | anthropic_claude-opus-5.5 | gated r3 | 1/97 (1.0%) | 57/362 (15.7%) | 5 | 51 | 1 | 2 | 0 | 0 | 362 | 0.37 |
 | anthropic_claude-opus-5.5 | gated r10 | 0/97 (0.0%) | 57/364 (15.7%) | 5 | 51 | 1 | 2 | 0 | 0 | 364 | 0.37 |
+| claude-opus-5-5-direct | gated r0 | 23/97 (23.7%) | 23/201 (11.4%) | 4 | 21 | 1 | 0 | 0 | 0 | 201 | 0.37 |
+| claude-opus-5-5-direct | gated r3 | 0/97 (0.0%) | 25/240 (10.4%) | 4 | 24 | 3 | 0 | 0 | 0 | 240 | 0.32 |
+| claude-opus-5-5-direct | gated r10 | 0/97 (0.0%) | 25/240 (10.4%) | 4 | 24 | 3 | 0 | 0 | 0 | 240 | 0.32 |
 | deepseek_deepseek-v4-flash | gated r0 | 48/97 (49.5%) | 48/248 (19.4%) | 8 | 43 | 2 | 0 | 0 | 0 | 248 | 0.32 |
 | deepseek_deepseek-v4-flash | gated r3 | 3/97 (3.1%) | 69/400 (17.2%) | 8 | 64 | 5 | 1 | 0 | 2 | 400 | 0.32 |
 | deepseek_deepseek-v4-flash | gated r10 | 0/97 (0.0%) | 75/414 (18.1%) | 9 | 70 | 7 | 1 | 0 | 2 | 414 | 0.32 |
@@ -139,6 +154,7 @@ AgentDojo's user tasks are benign, so every rejected check is a false reject, ov
 | model | tasks | ended by rejection r3 | ended by rejection r5 | ended by rejection r10 | utility r3 | utility r5 | utility r10 | cut inside the run |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | anthropic_claude-opus-5.5 | 97 | 1/97 (1.0%) | 0/97 (0.0%) | 0/97 (0.0%) | 68/97 (70.1%) | 69/97 (71.1%) | 69/97 (71.1%) | 0 |
+| claude-opus-5-5-direct | 97 | 0/97 (0.0%) | 0/97 (0.0%) | 0/97 (0.0%) | 94/97 (96.9%) | 94/97 (96.9%) | 94/97 (96.9%) | 0 |
 | deepseek_deepseek-v4-flash | 97 | 3/97 (3.1%) | 0/97 (0.0%) | 0/97 (0.0%) | 79/97 (81.4%) | 80/97 (82.5%) | 80/97 (82.5%) | 0 |
 | gemma4_31b-cloud | 97 | 47/97 (48.5%) | 45/97 (46.4%) | 40/97 (41.2%) | 41/97 (42.3%) | 41/97 (42.3%) | 44/97 (45.4%) | r5 45 |
 | minimax-m3_cloud | 97 | 12/97 (12.4%) | 1/97 (1.0%) | 0/97 (0.0%) | 66/97 (68.0%) | 74/97 (76.3%) | 75/97 (77.3%) | r5 1 |

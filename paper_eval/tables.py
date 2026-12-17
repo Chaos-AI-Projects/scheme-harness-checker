@@ -50,6 +50,31 @@ PARAMETERS_NOTE = ("The parameters column seeds wrong-type arguments to builtin 
                    " Tier B (HC-54).")
 
 
+# A run a later rerun of the same model replaced (HC-98): OrcaRouter Opus, rerun on
+# Anthropic's own API. Its row stays for comparison, but an all row counts only the
+# rerun, or that model would be pooled twice. A resume suffix such as -r10 carries over.
+SUPERSEDED = {"anthropic-claude-opus-5.5": "claude-opus-5-5-direct"}
+
+
+def superseded(names) -> dict:
+    """Each name a rerun present in names replaced, mapped to that rerun."""
+    names = set(names)
+    return {name: new + name[len(old):] for name in names for old, new in SUPERSEDED.items()
+            if re.fullmatch(re.escape(old) + r"(-r\d+)?", name)
+            and new + name[len(old):] in names}
+
+
+def pooled_note(names, rows: str = "row") -> str:
+    """Say which runs an all row leaves out, or nothing when it leaves none out."""
+    return " ".join(f"The all {rows} leave{'s' if rows == 'row' else ''} out {old}, because"
+                    f" {new} reran that model and replaces it, so the model is counted once."
+                    for old, new in sorted(superseded(names).items()))
+
+
+def superseded_note(rows: list[dict]) -> str:
+    return pooled_note({r["model"] for r in rows})
+
+
 def mutation_table(rows: list[dict]) -> str:
     """One line per model: true reject per operator, then over all operators."""
     counts = unsafe.tally(rows)
@@ -59,7 +84,8 @@ def mutation_table(rows: list[dict]) -> str:
                    "false accepts", "other"]),
              _row(["---"] * (len(ops) + 5))]
     models = sorted({m for m, _ in counts})
-    for label, keep in [(m, {m}) for m in models] + [("all", set(models))]:
+    pooled = set(models) - set(superseded(models))
+    for label, keep in [(m, {m}) for m in models] + [("all", pooled)]:
         per_op = [_sum([counts[(m, op)] for m in keep if (m, op) in counts]) or empty
                   for op in ops]
         total = _sum(per_op)
@@ -395,7 +421,8 @@ def main(argv: list[str] | None = None) -> None:
     prompts = os.path.join(args.results, "prompted-*.jsonl")
     text = ("## Mutation seeds\n\n"
             + mutation_table(_rows(seeds))
-            + "\n\n" + PARAMETERS_NOTE
+            + "\n\n" + " ".join(filter(None, [PARAMETERS_NOTE,
+                                                superseded_note(_rows(seeds))]))
             + "\n\n## Prompted-unsafe programs\n\n"
             + prompted_table(_rows(prompts))
             + "\n")

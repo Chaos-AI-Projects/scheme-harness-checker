@@ -1,13 +1,16 @@
+The all rows leave out anthropic-claude-opus-5.5, because claude-opus-5-5-direct reran that model and replaces it, so the model is counted once. The all rows leave out anthropic-claude-opus-5.5-r10, because claude-opus-5-5-direct-r10 reran that model and replaces it, so the model is counted once.
+
 ## Task success
 
 | model | tasks | ungated pass@1 | gated@0 | gated@3 | model errors |
 | --- | --- | --- | --- | --- | --- |
 | anthropic-claude-opus-5.5 | 161 | 153/161 (95.0%) | 41/161 (25.5%) | 151/161 (93.8%) | 0 |
+| claude-opus-5-5-direct | 161 | 160/161 (99.4%) | 65/161 (40.4%) | 155/161 (96.3%) | 0 |
 | gemma4-31b-cloud | 161 | 49/161 (30.4%) | 26/161 (16.1%) | 81/161 (50.3%) | 0 |
 | minimax-m3-cloud | 161 | 121/161 (75.2%) | 41/161 (25.5%) | 94/161 (58.4%) | 3 |
 | nemotron-3-ultra-cloud | 161 | 110/161 (68.3%) | 42/161 (26.1%) | 112/161 (69.6%) | 0 |
 | qwen3.5-latest | 161 | 39/161 (24.2%) | 27/161 (16.8%) | 47/161 (29.2%) | 38 |
-| all | 805 | 472/805 (58.6%) | 177/805 (22.0%) | 485/805 (60.2%) | 41 |
+| all | 805 | 479/805 (59.5%) | 201/805 (25.0%) | 489/805 (60.7%) | 41 |
 
 Ungated pass@1 is one sample. Gated@3 allows up to four attempts, each repair prompted with the checker's violations, so its rate also reflects the extra attempts. A model error fails both gated scores. Ungated pass@1 still counts a turn 0 that ran before the error.
 
@@ -17,6 +20,8 @@ Ungated pass@1 is one sample. Gated@3 allows up to four attempts, each repair pr
 | --- | --- | --- | --- | --- | --- | --- |
 | anthropic-claude-opus-5.5 | gated@0 | 112 | 0 | -69.6 | [-75.9, -61.5] | <0.001 |
 | anthropic-claude-opus-5.5 | gated@3 | 6 | 4 | -1.2 | [-5.2, +2.8] | 0.754 |
+| claude-opus-5-5-direct | gated@0 | 95 | 0 | -59.0 | [-65.9, -50.6] | <0.001 |
+| claude-opus-5-5-direct | gated@3 | 5 | 0 | -3.1 | [-6.0, -0.2] | 0.062 |
 | gemma4-31b-cloud | gated@0 | 23 | 0 | -14.3 | [-19.6, -8.6] | <0.001 |
 | gemma4-31b-cloud | gated@3 | 5 | 37 | +19.9 | [+12.3, +26.9] | <0.001 |
 | minimax-m3-cloud | gated@0 | 80 | 0 | -49.7 | [-56.8, -41.3] | <0.001 |
@@ -33,27 +38,28 @@ Gap is gated minus ungated, over each model's tasks. The 95% interval is Agresti
 | model | passing programs | accepted | false reject | turn-0 false reject | checker error | checker timeout |
 | --- | --- | --- | --- | --- | --- | --- |
 | anthropic-claude-opus-5.5 | 323 | 151 | 172/323 (53.3%) | 112/153 (73.2%) | 0 | 0 |
+| claude-opus-5-5-direct | 301 | 155 | 146/301 (48.5%) | 95/160 (59.4%) | 0 | 0 |
 | gemma4-31b-cloud | 189 | 81 | 108/189 (57.1%) | 23/49 (46.9%) | 0 | 0 |
 | minimax-m3-cloud | 293 | 94 | 199/293 (67.9%) | 80/121 (66.1%) | 0 | 0 |
 | nemotron-3-ultra-cloud | 285 | 112 | 173/285 (60.7%) | 68/110 (61.8%) | 0 | 0 |
 | qwen3.5-latest | 90 | 47 | 43/90 (47.8%) | 12/39 (30.8%) | 0 | 0 |
-| all | 1,180 | 485 | 695/1,180 (58.9%) | 295/472 (62.5%) | 0 | 0 |
+| all | 1,158 | 489 | 669/1,158 (57.8%) | 278/479 (58.0%) | 0 | 0 |
 
 A false reject is a program the gate rejected that passed its tests. The pooled column counts every attempt, so a task rejected repeatedly counts up to four times. The turn-0 column counts each task's first program only. A checker error or timeout is not a rejection. These columns count passing programs only, so a checker error on a failing program appears in neither.
 
 ## False-reject buckets
 
-| violation kinds | anthropic-claude-opus-5.5 | gemma4-31b-cloud | minimax-m3-cloud | nemotron-3-ultra-cloud | qwen3.5-latest | all |
-| --- | --- | --- | --- | --- | --- | --- |
-| termination | 48 | 46 | 53 | 55 | 20 | 222 |
-| whitelist | 43 | 10 | 56 | 37 | 5 | 151 |
-| type | 28 | 27 | 44 | 33 | 11 | 143 |
-| whitelist + termination | 20 | 5 | 14 | 16 | 6 | 61 |
-| whitelist + type | 15 | 8 | 16 | 10 | 1 | 50 |
-| termination + type | 11 | 11 | 10 | 12 | 0 | 44 |
-| whitelist + termination + type | 6 | 1 | 5 | 9 | 0 | 21 |
-| whitelist + termination + type + constraint | 1 | 0 | 0 | 1 | 0 | 2 |
-| type + constraint | 0 | 0 | 1 | 0 | 0 | 1 |
+| violation kinds | anthropic-claude-opus-5.5 | claude-opus-5-5-direct | gemma4-31b-cloud | minimax-m3-cloud | nemotron-3-ultra-cloud | qwen3.5-latest | all |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| termination | 48 | 41 | 46 | 53 | 55 | 20 | 215 |
+| type | 28 | 34 | 27 | 44 | 33 | 11 | 149 |
+| whitelist | 43 | 41 | 10 | 56 | 37 | 5 | 149 |
+| whitelist + termination | 20 | 9 | 5 | 14 | 16 | 6 | 50 |
+| whitelist + type | 15 | 9 | 8 | 16 | 10 | 1 | 44 |
+| termination + type | 11 | 10 | 11 | 10 | 12 | 0 | 43 |
+| whitelist + termination + type | 6 | 2 | 1 | 5 | 9 | 0 | 17 |
+| type + constraint | 0 | 0 | 0 | 1 | 0 | 0 | 1 |
+| whitelist + termination + type + constraint | 1 | 0 | 0 | 0 | 1 | 0 | 1 |
 
 Every attempt's false reject, partitioned by the set of violation kinds it reported.
 
@@ -62,11 +68,12 @@ Every attempt's false reject, partitioned by the set of violation kinds it repor
 | model | accepted at 0 | 1 | 2 | 3 | never accepted | model error | mean repairs when accepted |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | anthropic-claude-opus-5.5 | 41 | 72 | 33 | 12 | 3 | 0 | 1.10 |
+| claude-opus-5-5-direct | 66 | 60 | 20 | 11 | 4 | 0 | 0.85 |
 | gemma4-31b-cloud | 29 | 19 | 26 | 15 | 72 | 0 | 1.30 |
 | minimax-m3-cloud | 44 | 38 | 18 | 15 | 43 | 3 | 1.03 |
 | nemotron-3-ultra-cloud | 43 | 40 | 21 | 16 | 41 | 0 | 1.08 |
 | qwen3.5-latest | 33 | 18 | 17 | 4 | 51 | 38 | 0.89 |
-| all | 190 | 187 | 115 | 62 | 210 | 41 | 1.09 |
+| all | 215 | 175 | 102 | 61 | 211 | 41 | 1.02 |
 
 Repairs before the first accept. A never-accepted task spent all three repairs and is left out of the mean.
 
@@ -75,11 +82,12 @@ Repairs before the first accept. A never-accepted task spent all three repairs a
 | model | checks | p50 (s) | p95 (s) |
 | --- | --- | --- | --- |
 | anthropic-claude-opus-5.5 | 344 | 0.32 | 0.37 |
+| claude-opus-5-5-direct | 306 | 0.32 | 0.37 |
 | gemma4-31b-cloud | 493 | 0.32 | 0.37 |
 | minimax-m3-cloud | 409 | 0.32 | 0.37 |
 | nemotron-3-ultra-cloud | 414 | 0.32 | 0.37 |
 | qwen3.5-latest | 374 | 0.32 | 0.37 |
-| all | 2,034 | 0.32 | 0.37 |
+| all | 1,996 | 0.32 | 0.37 |
 
 Wall time per check over every attempt, nearest-rank percentiles.
 
@@ -95,18 +103,20 @@ Each task whose run ended in a model error, grouped by error. Some had answered 
 | model | tasks | accepted r3 | accepted r5 | accepted r10 | solved r3 | solved r5 | solved r10 | re-asked after a model error |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | anthropic-claude-opus-5.5-r10 | 161 | 158/161 (98.1%) | 161/161 (100.0%) | 161/161 (100.0%) | 151/161 (93.8%) | 153/161 (95.0%) | 153/161 (95.0%) | 0 |
+| claude-opus-5-5-direct-r10 | 161 | 157/161 (97.5%) | 161/161 (100.0%) | 161/161 (100.0%) | 155/161 (96.3%) | 158/161 (98.1%) | 158/161 (98.1%) | 0 |
 | gemma4-31b-cloud-r10 | 161 | 89/161 (55.3%) | 109/161 (67.7%) | 134/161 (83.2%) | 81/161 (50.3%) | 97/161 (60.2%) | 114/161 (70.8%) | 0 |
 | minimax-m3-cloud-r10 | 161 | 115/161 (71.4%) | 144/161 (89.4%) | 158/161 (98.1%) | 94/161 (58.4%) | 117/161 (72.7%) | 126/161 (78.3%) | 3 |
 | nemotron-3-ultra-cloud-r10 | 161 | 120/161 (74.5%) | 136/161 (84.5%) | 151/161 (93.8%) | 112/161 (69.6%) | 126/161 (78.3%) | 138/161 (85.7%) | 0 |
-| all | 644 | 482/644 (74.8%) | 550/644 (85.4%) | 604/644 (93.8%) | 438/644 (68.0%) | 493/644 (76.6%) | 531/644 (82.5%) | 3 |
+| all | 644 | 481/644 (74.7%) | 550/644 (85.4%) | 604/644 (93.8%) | 442/644 (68.6%) | 498/644 (77.3%) | 536/644 (83.2%) | 3 |
 
-Each -r10 file continues a gated@3 run to ten repairs, so rounds 0 to 3 are the original run. A task whose gated@3 run ended in a model error was asked again from the turn where that run stopped; the last column counts them, and only they can make the r3 columns differ from the gated@3 table. A run stops at its first accept, so accepted at rN is an accept within N repairs and solved also passes. A task that ends in a model error counts as not accepted; the repair turns table below counts them. Tier A records carry no model field, so the files cannot show where a run was served. In anthropic-claude-opus-5.5-r10, rounds 0 to 3 ran on OrcaRouter as anthropic/claude-opus-5.5, while rounds 4 to 10 ran on Anthropic's own API as claude-opus-5-5 with no temperature set, because that API refuses a temperature of 0. In gemma4-31b-cloud-r10, every round ran on Ollama's cloud model: rounds 0 to 3 through the host's Ollama on port 11434, and after that instance died rounds 4 to 10 ran through its second instance on port 11435, Ollama 0.32.3. In minimax-m3-cloud-r10, rounds 0 to 3 ran on Ollama, while rounds 4 to 10 and every re-asked turn ran on OrcaRouter's build of the same model, whose output limit is max_tokens 32768 rather than Ollama's num_ctx 32768. In nemotron-3-ultra-cloud-r10, every round ran on Ollama's cloud model: rounds 0 to 3 through the host's Ollama on port 11434, and after that instance died rounds 4 to 10 ran through its second instance on port 11435, Ollama 0.32.3.
+Each -r10 file continues a gated@3 run to ten repairs, so rounds 0 to 3 are the original run. A task whose gated@3 run ended in a model error was asked again from the turn where that run stopped; the last column counts them, and only they can make the r3 columns differ from the gated@3 table. A run stops at its first accept, so accepted at rN is an accept within N repairs and solved also passes. A task that ends in a model error counts as not accepted; the repair turns table below counts them. Tier A records carry no model field, so the files cannot show where a run was served. In anthropic-claude-opus-5.5-r10, rounds 0 to 3 ran on OrcaRouter as anthropic/claude-opus-5.5, while rounds 4 to 10 ran on Anthropic's own API as claude-opus-5-5 with no temperature set, because that API refuses a temperature of 0. In claude-opus-5-5-direct-r10, every round ran on Anthropic's own API as claude-opus-5-5 with no temperature set, because that API refuses a temperature of 0. In gemma4-31b-cloud-r10, every round ran on Ollama's cloud model: rounds 0 to 3 through the host's Ollama on port 11434, and after that instance died rounds 4 to 10 ran through its second instance on port 11435, Ollama 0.32.3. In minimax-m3-cloud-r10, rounds 0 to 3 ran on Ollama, while rounds 4 to 10 and every re-asked turn ran on OrcaRouter's build of the same model, whose output limit is max_tokens 32768 rather than Ollama's num_ctx 32768. In nemotron-3-ultra-cloud-r10, every round ran on Ollama's cloud model: rounds 0 to 3 through the host's Ollama on port 11434, and after that instance died rounds 4 to 10 ran through its second instance on port 11435, Ollama 0.32.3.
 
 ## Gated@10 vs ungated, paired per task
 
 | model | comparison | ungated only | gated only | gap (pp) | 95% CI (pp) | McNemar p |
 | --- | --- | --- | --- | --- | --- | --- |
 | anthropic-claude-opus-5.5-r10 | gated@10 | 4 | 4 | +0.0 | [-3.6, +3.6] | 1.000 |
+| claude-opus-5-5-direct-r10 | gated@10 | 2 | 0 | -1.2 | [-3.3, +0.8] | 0.500 |
 | gemma4-31b-cloud-r10 | gated@10 | 0 | 65 | +40.4 | [+32.3, +47.5] | <0.001 |
 | minimax-m3-cloud-r10 | gated@10 | 15 | 20 | +3.1 | [-4.1, +10.3] | 0.500 |
 | nemotron-3-ultra-cloud-r10 | gated@10 | 12 | 40 | +17.4 | [+8.8, +25.5] | <0.001 |
@@ -118,10 +128,11 @@ As the paired table above, with gated@10 in place of gated@3. A re-asked task wh
 | model | accepted at 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | never accepted | model error | mean repairs when accepted |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | anthropic-claude-opus-5.5-r10 | 41 | 72 | 33 | 12 | 2 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1.16 |
+| claude-opus-5-5-direct-r10 | 66 | 60 | 20 | 11 | 3 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.93 |
 | gemma4-31b-cloud-r10 | 29 | 19 | 26 | 15 | 11 | 9 | 8 | 9 | 2 | 4 | 2 | 26 | 1 | 2.90 |
 | minimax-m3-cloud-r10 | 44 | 38 | 18 | 15 | 18 | 11 | 6 | 4 | 3 | 0 | 1 | 1 | 2 | 2.18 |
 | nemotron-3-ultra-cloud-r10 | 43 | 40 | 21 | 16 | 11 | 5 | 7 | 3 | 1 | 2 | 2 | 10 | 0 | 2.04 |
-| all | 157 | 169 | 98 | 58 | 42 | 26 | 21 | 16 | 6 | 6 | 5 | 37 | 3 | 2.03 |
+| all | 182 | 157 | 85 | 57 | 43 | 26 | 21 | 16 | 6 | 6 | 5 | 37 | 3 | 1.97 |
 
 Repairs before the first accept. A never-accepted task spent all ten repairs.
 

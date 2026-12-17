@@ -65,6 +65,41 @@ class TestMutationTable(unittest.TestCase):
                                    " | 4/6 (66.7%) | 1 | 1 | 1 |")
         self.assertEqual(len(lines), 5)
 
+    def test_all_leaves_out_a_row_its_rerun_replaced(self):
+        # HC-98: the OrcaRouter Opus row stays for comparison, but the direct rerun
+        # is the same model, so counting both would pool Opus twice
+        rows = [mutant("anthropic-claude-opus-5.5", "whitelist", "accepted"),
+                mutant("claude-opus-5-5-direct", "whitelist", "rejected"),
+                mutant("m1", "whitelist", "rejected")]
+        lines = tables.mutation_table(rows).splitlines()
+        self.assertEqual(lines[2], "| anthropic-claude-opus-5.5 | 0/1 (0.0%) | 0/0 (--)"
+                                   " | 0/0 (--) | 0/1 (0.0%) | 0 | 1 | 0 |")
+        self.assertEqual(lines[-1], "| all | 2/2 (100.0%) | 0/0 (--) | 0/0 (--)"
+                                    " | 2/2 (100.0%) | 0 | 0 | 0 |")
+
+    def test_all_keeps_a_row_whose_rerun_is_absent(self):
+        rows = [mutant("anthropic-claude-opus-5.5", "whitelist", "accepted"),
+                mutant("m1", "whitelist", "rejected")]
+        lines = tables.mutation_table(rows).splitlines()
+        self.assertEqual(lines[-1], "| all | 1/2 (50.0%) | 0/0 (--) | 0/0 (--)"
+                                    " | 1/2 (50.0%) | 0 | 1 | 0 |")
+
+    def test_a_rerun_replaces_only_its_own_run_or_a_resumed_one(self):
+        names = {"anthropic-claude-opus-5.5x", "claude-opus-5-5-directx",
+                 "anthropic-claude-opus-5.5-r10", "claude-opus-5-5-direct-r10"}
+        self.assertEqual(tables.superseded(names),
+                         {"anthropic-claude-opus-5.5-r10": "claude-opus-5-5-direct-r10"})
+
+    def test_note_says_which_row_all_leaves_out(self):
+        rows = [mutant("anthropic-claude-opus-5.5", "whitelist", "rejected"),
+                mutant("claude-opus-5-5-direct", "whitelist", "rejected")]
+        note = tables.superseded_note(rows)
+        self.assertIn("anthropic-claude-opus-5.5", note)
+        self.assertEqual(note, "The all row leaves out anthropic-claude-opus-5.5, because"
+                               " claude-opus-5-5-direct reran that model and replaces it,"
+                               " so the model is counted once.")
+        self.assertEqual(tables.superseded_note([mutant("m1", "whitelist", "rejected")]), "")
+
 
 class TestPromptedTable(unittest.TestCase):
     ROWS = [program("m1", "loop", "rejected", True),
@@ -123,6 +158,17 @@ class TestMain(unittest.TestCase):
         self.assertIn("not JSON-Schema tool arguments", text)
         self.assertIn("Unfinished, no .done marker: prompted-m2.jsonl.", text)
         self.assertNotIn("prompted-m1.jsonl.", text)
+
+    def test_seed_note_says_the_all_row_leaves_out_a_replaced_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            for m in ("anthropic-claude-opus-5.5", "claude-opus-5-5-direct"):
+                with open(os.path.join(d, f"unsafe-{m}.jsonl"), "w") as f:
+                    f.write(json.dumps(mutant(m, "whitelist", "rejected")) + "\n")
+            out = os.path.join(d, "tables.md")
+            tables.main(["--results", d, "--out", out])
+            with open(out) as f:
+                text = f.read()
+        self.assertIn("(HC-54). The all row leaves out anthropic-claude-opus-5.5,", text)
 
     def test_one_model_has_one_name_in_both_tables(self):
         # unsafe rows carry the file-name spelling, prompted rows the Ollama one

@@ -22,7 +22,7 @@ import math
 import os
 import re
 
-from paper_eval.tables import _row, rate, unfinished
+from paper_eval.tables import _row, pooled_note, rate, superseded, unfinished
 
 KINDS = {"WHITELIST VIOLATIONS": "whitelist", "TERMINATION VIOLATIONS": "termination",
          "TYPE ERRORS": "type", "CONSTRAINT ERRORS": "constraint"}
@@ -88,9 +88,11 @@ def percentile(values: list[float], pct: int) -> float:
 
 
 def _labelled(models: dict[str, list[dict]]):
-    """Each model's records, then all of them under 'all'."""
+    """Each model's records, then all of them under 'all', less any run a rerun replaced."""
     names = sorted(models)
-    return [(m, models[m]) for m in names] + [("all", [r for m in names for r in models[m]])]
+    gone = superseded(names)
+    return [(m, models[m]) for m in names] + [
+        ("all", [r for m in names if m not in gone for r in models[m]])]
 
 
 def _attempts(records: list[dict]) -> list[dict]:
@@ -156,7 +158,7 @@ def bucket_table(models: dict[str, list[dict]]) -> str:
                 bucket[label] = bucket.get(label, 0) + 1
     lines = [_row(["violation kinds", *(label for label, _ in labelled)]),
              _row(["---"] * (len(labelled) + 1))]
-    for bucket in sorted(counts, key=lambda k: (-counts[k]["all"], k)):
+    for bucket in sorted(counts, key=lambda k: (-counts[k].get("all", 0), k)):
         lines.append(_row([bucket, *(counts[bucket].get(label, 0) for label, _ in labelled)]))
     return "\n".join(lines)
 
@@ -299,6 +301,9 @@ RESUMED_HOSTS = {
         "rounds 0 to 3 ran on OrcaRouter as anthropic/claude-opus-5.5, while rounds 4 to 10"
         " ran on Anthropic's own API as claude-opus-5-5 with no temperature set, because"
         " that API refuses a temperature of 0",
+    "claude-opus-5-5-direct-r10":
+        "every round ran on Anthropic's own API as claude-opus-5-5 with no temperature"
+        " set, because that API refuses a temperature of 0",
     "gemma4-31b-cloud-r10":
         "every round ran on Ollama's cloud model: rounds 0 to 3 through the host's Ollama"
         " on port 11434, and after that instance died rounds 4 to 10 ran through its second"
@@ -358,8 +363,9 @@ def main(argv: list[str] | None = None) -> None:
             errored = {r["name"] for r in models.get(RESUMED.sub("", m), [])
                        if r.get("error") is not None}
             resumed[m] = [dict(r, reasked=r["name"] in errored) for r in rows]
-    text = "\n\n".join(f"## {title}\n\n{fn(models)}\n\n{note}"
-                       for title, fn, note in SECTIONS) + "\n"
+    note = pooled_note(loaded, rows="rows")
+    text = (note + "\n\n" if note else "") + "\n\n".join(
+        f"## {title}\n\n{fn(models)}\n\n{note}" for title, fn, note in SECTIONS) + "\n"
     if resumed:
         text += "\n## More repairs\n\n" + "\n\n".join(
             (f"## {title}\n\n" if title else "") + f"{fn(resumed)}\n\n{note}"

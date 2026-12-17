@@ -157,6 +157,42 @@ class TestTables(unittest.TestCase):
         self.assertEqual(lines[4], "| all | 5 | 2/5 (40.0%) | 1/5 (20.0%) | 3/5 (60.0%) | 1 |")
         self.assertEqual(len(lines), 5)
 
+    def test_all_leaves_out_a_run_its_rerun_replaced(self):
+        # HC-98: OrcaRouter Opus keeps its row, but the all row counts only the direct rerun
+        models = {"anthropic-claude-opus-5.5": MODELS["m1"],
+                  "claude-opus-5-5-direct": MODELS["m2"], "m2": MODELS["m2"]}
+        lines = t.success_table(models).splitlines()
+        self.assertEqual(lines[2], "| anthropic-claude-opus-5.5 | 4 | 2/4 (50.0%) | 1/4 (25.0%)"
+                                   " | 2/4 (50.0%) | 1 |")
+        self.assertEqual(lines[-1], "| all | 2 | 0/2 (0.0%) | 0/2 (0.0%) | 2/2 (100.0%) | 0 |")
+
+    def test_all_leaves_out_a_resumed_run_its_rerun_replaced(self):
+        models = {"anthropic-claude-opus-5.5-r10": MODELS["m1"],
+                  "claude-opus-5-5-direct-r10": MODELS["m2"]}
+        self.assertEqual([label for label, _ in t._labelled(models)][-1], "all")
+        self.assertEqual(t._labelled(models)[-1][1], MODELS["m2"])
+
+    def test_bucket_only_a_replaced_run_hit_counts_zero_under_all(self):
+        # m1's two false rejects belong to the run the all row leaves out
+        models = {"anthropic-claude-opus-5.5": MODELS["m1"], "claude-opus-5-5-direct": MODELS["m2"]}
+        lines = t.bucket_table(models).splitlines()
+        self.assertEqual(lines[0], "| violation kinds | anthropic-claude-opus-5.5"
+                                   " | claude-opus-5-5-direct | all |")
+        self.assertIn("| whitelist | 1 | 0 | 0 |", lines)
+        self.assertIn("| whitelist + termination | 1 | 0 | 0 |", lines)
+
+    def test_bucket_only_a_replaced_run_hit_sorts_after_a_counted_one(self):
+        models = {"anthropic-claude-opus-5.5": [task("A", attempt("rejected", True, TERM),
+                                                     attempt("accepted", True))],
+                  "claude-opus-5-5-direct": [task("A", attempt("rejected", True, WL),
+                                                  attempt("accepted", True))]}
+        lines = t.bucket_table(models).splitlines()
+        self.assertEqual(lines[2:], ["| whitelist | 0 | 1 | 1 |", "| termination | 1 | 0 | 0 |"])
+
+    def test_all_keeps_a_run_whose_rerun_is_absent(self):
+        models = {"anthropic-claude-opus-5.5": MODELS["m1"], "m2": MODELS["m2"]}
+        self.assertEqual(t._labelled(models)[-1][1], MODELS["m1"] + MODELS["m2"])
+
     def test_gap_table_pairs_each_gate_with_ungated(self):
         lines = t.gap_table(MODELS).splitlines()
         self.assertEqual(lines[0], "| model | comparison | ungated only | gated only"
@@ -382,6 +418,15 @@ class TestCurve(unittest.TestCase):
         self.assertNotIn("OrcaRouter", nemotron)
         self.assertNotIn("No host is written down", note)
 
+    def test_host_note_names_the_direct_opus_host(self):
+        # HC-98: the rerun on Chaos's key ran every round on Anthropic's own API
+        note = t.host_note({"claude-opus-5-5-direct-r10": []})
+        self.assertTrue(note.startswith("In claude-opus-5-5-direct-r10, "), note)
+        self.assertIn("every round ran on Anthropic's own API as claude-opus-5-5", note)
+        self.assertIn("no temperature", note)
+        self.assertNotIn("OrcaRouter", note)
+        self.assertNotIn("No host is written down", note)
+
     def test_host_note_lists_only_the_files_present(self):
         note = t.host_note({"minimax-m3-cloud-r10": [], "zz-r10": [], "aa-r10": []})
         self.assertNotIn("gemma", note)
@@ -408,6 +453,27 @@ class TestMain(unittest.TestCase):
         with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
             t.main(["--help"])
         self.assertIn("Tier A scoring tables for the HC-50 checker evaluation", out.getvalue())
+
+    def test_says_which_run_the_all_rows_leave_out(self):
+        with tempfile.TemporaryDirectory() as d:
+            for model in ("anthropic-claude-opus-5.5", "claude-opus-5-5-direct", "m2"):
+                with open(os.path.join(d, f"humaneval-{model}.jsonl"), "w") as f:
+                    f.write("\n".join(json.dumps(r) for r in MODELS["m2"]) + "\n")
+            out = os.path.join(d, "out.md")
+            t.main(["--results", d, "--out", out])
+            with open(out) as f:
+                text = f.read()
+        self.assertTrue(text.startswith("The all rows leave out anthropic-claude-opus-5.5,"), text[:200])
+
+    def test_no_note_when_nothing_is_left_out(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "humaneval-m2.jsonl"), "w") as f:
+                f.write("\n".join(json.dumps(r) for r in MODELS["m2"]) + "\n")
+            out = os.path.join(d, "out.md")
+            t.main(["--results", d, "--out", out])
+            with open(out) as f:
+                text = f.read()
+        self.assertTrue(text.startswith("## Task success"), text[:100])
 
     def test_writes_every_section_and_flags_unfinished_files(self):
         with tempfile.TemporaryDirectory() as d:

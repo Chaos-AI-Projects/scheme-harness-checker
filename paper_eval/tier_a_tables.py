@@ -316,6 +316,9 @@ RESUMED_HOSTS = {
         "every round ran on Ollama's cloud model: rounds 0 to 3 through the host's Ollama"
         " on port 11434, and after that instance died rounds 4 to 10 ran through its second"
         " instance on port 11435, Ollama 0.32.3",
+    "qwen-qwen3.5-27b-r10":
+        "every round ran on OrcaRouter as qwen/qwen3.5-27b, which stands in for the local"
+        " qwen3.5:latest after the host's GPU Ollama died mid-run",
 }
 
 

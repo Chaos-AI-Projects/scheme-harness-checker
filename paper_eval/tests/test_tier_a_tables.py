@@ -427,6 +427,15 @@ class TestCurve(unittest.TestCase):
         self.assertNotIn("OrcaRouter", note)
         self.assertNotIn("No host is written down", note)
 
+    def test_host_note_names_the_hosted_qwen_host(self):
+        # HC-97: the local qwen3.5:latest arm was dropped, and qwen/qwen3.5-27b on
+        # OrcaRouter ran every round in its place
+        note = t.host_note({"qwen-qwen3.5-27b-r10": []})
+        self.assertTrue(note.startswith("In qwen-qwen3.5-27b-r10, "), note)
+        self.assertIn("every round ran on OrcaRouter as qwen/qwen3.5-27b", note)
+        self.assertIn("stands in for the local qwen3.5:latest", note)
+        self.assertNotIn("No host is written down", note)
+
     def test_host_note_lists_only_the_files_present(self):
         note = t.host_note({"minimax-m3-cloud-r10": [], "zz-r10": [], "aa-r10": []})
         self.assertNotIn("gemma", note)

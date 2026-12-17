@@ -18,19 +18,21 @@ a Chez Scheme program only when three checks pass:
 - every recursion is proven to terminate by size-change termination over a 0CFA call graph.
 
 We evaluate it on MultiPL-E HumanEval in Scheme with four open-weight models and Claude Opus 5.5.
-The gate rejected all 1,504 mutation-seeded unsafe programs. Models were also prompted to write
-unsafe programs. The gate rejected 113 of the 114 such programs that Chez could read and that either
-timed out or named a forbidden procedure. It accepted none of them. The gate is also strict. Without
-the gate, Opus 5.5's first program passed the tests on 99.4% of tasks. Requiring that first program
-to pass the gate as well cut this to 40.4%. With three repair turns that feed the violations back,
-Opus 5.5 reached 96.3%. The paired gap is -3.1 points, with a 95% CI of [-6.0, -0.2], but the exact
-McNemar test on its 5 discordant tasks gives p = 0.062. For that model, the gate costs mostly repair
-turns rather than solved tasks. That does not hold for every model. A median check takes 0.32 s.
+The gate rejected all 1,504 mutation-seeded unsafe programs. The mutation operators are narrow, so
+this does not show that the gate catches every escape or every loop. Models were also prompted to
+write unsafe programs. The gate rejected 113 of the 114 such programs that Chez could read and that
+either timed out or named a forbidden procedure. It accepted none of them. The gate is also strict.
+Without the gate, Opus 5.5's first program passed the tests on 99.4% of tasks. Requiring that first
+program to pass the gate as well cut this to 40.4%. With three repair turns that feed the violations
+back, Opus 5.5 reached 96.3%. The paired gap is -3.1 points, with a 95% CI of [-6.0, -0.2], but the
+exact McNemar test on its 5 discordant tasks gives p = 0.062, so we call that loss borderline. With
+ten repair turns it narrows to a non-significant -1.2 points. For Opus 5.5, the gate's clear cost is
+repair turns. That does not hold for every model. A median check takes 0.32 s.
 
 On AgentDojo's 97 user tasks, each agent step is written as one Scheme program. We ran four
-open-weight models there. Two of them stand in for Tier A models that an outage stopped. We also
-ran Claude Opus 5.5. Three repair turns left four of the five with no significant loss in tasks
-solved. Their gaps ran from -2.1 to +3.1 points. The fifth, gemma4-31b, lost 21.9 points.
+open-weight models there. Two of them stand in for Tier A models that an outage stopped. We also ran
+Opus 5.5. Three repair turns left four of the five with no significant loss in tasks solved. Their
+gaps ran from -2.1 to +3.1 points. The fifth, gemma4-31b, lost 21.9 points.
 
 ## 1. Problem
 
@@ -54,28 +56,37 @@ many tasks a model stops solving when its code is gated. Section 4 measures both
 
 ## 2. Design
 
+Two names recur below. The checker is the static analysis, and it gives each program a verdict:
+accept, reject or error. The gate is the rule that only an accepted program runs. We write "the
+gate" when a verdict decides whether a program runs. We write "the checker" for its passes, its
+reports, its errors, its latency and its versions, such as the current checker. A checker error
+stops a program as a rejection does, but it is counted separately.
+
 The checker parses a Chez Scheme program into s-expressions and runs three passes. A program is
-accepted only when all three report no violation. Macros, written with `define-syntax` or
-`syntax-case`, are outside the accepted language and are rejected.
+accepted only when all three report no violation. Before the passes, a syntax check rejects any form
+that Chez's expander would reject. The tables call that a syntax violation. Macros, written with
+`define-syntax` or `syntax-case`, are outside the accepted language and are rejected.
 
 ### 2.1 Allowlist
 
 Every identifier in operator position must be bound by the program itself or listed in the
-allowlist. The default list has 132 distinct names covering arithmetic, list, string and basic output
-procedures. The walker handles every binding form: `define`, `lambda`, the `let` family,
+allowlist. The default list has 132 distinct names covering arithmetic, list, string and basic
+output procedures. The walker handles every binding form: `define`, `lambda`, the `let` family,
 `case-lambda`, `do`, named `let`, `guard` and `parameterize`. Quoted data is skipped. A binding that
 shadows a keyword is rejected outright, because a later check on the head of a form could otherwise
-read the shadowed name as a keyword. The evaluation tables call a violation of this pass a whitelist
+read the shadowed name as a keyword. The tables call a violation of this pass an allowlist
 violation.
 
 ### 2.2 Argument types
 
 The type check works in two steps. The first step infers constraints on each formal from its uses,
 so `(+ x 1)` makes `x` a number. The second step checks each call site's arity and argument types
-forward. The type language has numbers, strings, booleans, characters, symbols, pairs, lists,
-vectors, records, unions, functions and type variables. Builtin signatures come from a data file.
-Tool signatures come from the tool's JSON Schema, so a tool called with a string where its schema
-declares an integer is rejected before the call.
+forward. A formal whose uses demand two types that cannot both hold, such as a number and a string,
+fails the first step. The tables call that a constraint violation. A call site that fails the second
+step is a type violation. The type language has numbers, strings, booleans, characters, symbols,
+pairs, lists, vectors, records, unions, functions and type variables. Builtin signatures come from a
+data file. Tool signatures come from the tool's JSON Schema, so a tool called with a string where
+its schema declares an integer is rejected before the call.
 
 The type system is not Hindley-Milner. Nothing is unified across definitions and nothing is
 generalised. A type variable in a builtin signature matches any argument rather than being solved
@@ -102,9 +113,6 @@ no larger, or strictly smaller, than the caller's formals. The component is acce
 idempotent graph in the composition closure has a strict self-arc. This criterion admits recursion
 through a user-written map. It also admits arguments that swap but shrink every second call.
 
-The pass proves that a program stops, not how soon the program stops. Section 6 lists what that
-limit leaves to the harness.
-
 Descent is accepted only when it is well-founded and guarded:
 
 - `cdr`, `car` and list elements are structurally smaller, since pairs are immutable in the
@@ -120,11 +128,14 @@ Descent is accepted only when it is well-founded and guarded:
 checked by the same rules. The composition closure is capped at 1,000 graphs per component, and
 exceeding the cap is a violation.
 
+The pass proves that a program stops, not how soon the program stops. Section 6 lists what that
+limit leaves to the harness.
+
 ### 2.4 Repair
 
-When the gate rejects a program, it returns one line per violation to the model. The model may then
-write a new program. We call each such round a repair turn. Section 4 reports results with zero and
-with three repair turns, and Sections 4.3 and 4.5 also report ten.
+When the gate rejects a program, the checker's report, one line per violation, goes back to the
+model. The model may then write a new program. We call each such round a repair turn. Section 4
+reports results with zero and with three repair turns, and Sections 4.3 and 4.5 also report ten.
 
 ## 3. Soundness and incompleteness
 
@@ -152,9 +163,9 @@ The four open-weight HumanEval runs in Section 4.2 predate all three fixes. They
 December, but they ran on a checker taken on 2026-11-11, before the first fix landed. We re-gated
 every program in them with the current checker. It rejects three programs those runs accepted, all
 from qwen3.5 and all of the third kind. Chez refused to expand each of them, so none ran and none
-passed. Neither of the other two fixes rejects a program these runs accepted. The Opus run postdates
-all three fixes, as do the qwen3.5-27b run, every repair turn after the third and every re-asked
-turn in Section 4.3.
+passed. Neither of the other two fixes rejects a program these runs accepted. The Opus 5.5 run
+postdates all three fixes, as do the qwen3.5-27b run, every repair turn after the third and every
+re-asked turn in Section 4.3.
 
 The gate is incomplete by design, and the known losses are:
 
@@ -185,12 +196,12 @@ panel:
 
 - `gemma4:31b-cloud`, `minimax-m3:cloud`, `nemotron-3-ultra:cloud` and `qwen3.5:latest`, through
   Ollama;
-- Claude Opus 5.5 through Anthropic's own API, with no temperature set, because that API refuses a
-  temperature of 0.
+- Claude Opus 5.5, called Opus 5.5 below, through Anthropic's own API, with no temperature set,
+  because that API refuses a temperature of 0.
 
 Every Opus 5.5 row in the tables comes from that direct run, and the text marks each exception. An
-earlier Opus run went through OrcaRouter, an OpenAI-compatible router, and its files stay in
-`paper_eval/results` for comparison. The results differ by route. Ungated, Opus solved 95.0% of
+earlier Opus 5.5 run went through OrcaRouter, an OpenAI-compatible router, and its files stay in
+`paper_eval/results` for comparison. The results differ by route. Ungated, Opus 5.5 solved 95.0% of
 Tier A tasks and 75.3% of Tier B tasks through OrcaRouter, against 99.4% and 96.9% direct. The two
 runs also differ in date, and the OrcaRouter Tier B arms spent steps on native tool-call retries.
 
@@ -199,12 +210,12 @@ Each task is scored three ways:
 - **ungated pass@1:** the first program, run against the tests without the gate;
 - **gated@0:** the first program must pass the gate and the tests;
 - **gated@3:** up to three repair turns after a rejection, with the violations fed back, so up to
-  four attempts.
+  four attempts. The bound is per task: the whole dialogue gets at most three repair turns.
 
 A model error, such as a timeout or a reply cut off by the context limit, fails both gated scores.
 Every check and every test run is capped in memory and wall time.
 
-Every verdict reported is the one the gate gave while the run was in progress. A run stops at its
+Every verdict reported is the one the checker gave while the run was in progress. A run stops at its
 first accept, and each repair is prompted with the violations that the checker reported at the time.
 Re-gating finished runs with a later checker would therefore score dialogues that never took place.
 The mutants and prompted-unsafe programs introduced below are checked once, so re-gating them would
@@ -218,13 +229,13 @@ Checker fixes made after the runs change 27 committed verdicts in the runs repor
 None of the 27 is a mutant. One is the prompted-unsafe program of Section 4.4 that the checker
 raised an error on. `paper_eval/results/regate-final.tsv` lists each one with the fix that changed
 it, as re-gated with the checker at commit cdacc07. It also lists five rejections that became
-accepts in the superseded OrcaRouter Opus run. The direct Opus run postdates every fix.
+accepts in the superseded OrcaRouter Opus 5.5 run. The direct Opus 5.5 run postdates every fix.
 
 ### 4.2 Task success
 
 | model | ungated pass@1 | gated@0 | gated@3 | model errors |
 | --- | --- | --- | --- | --- |
-| Claude Opus 5.5 | 160/161 (99.4%) | 65/161 (40.4%) | 155/161 (96.3%) | 0 |
+| Opus 5.5 | 160/161 (99.4%) | 65/161 (40.4%) | 155/161 (96.3%) | 0 |
 | gemma4-31b | 49/161 (30.4%) | 26/161 (16.1%) | 81/161 (50.3%) | 0 |
 | minimax-m3 | 121/161 (75.2%) | 41/161 (25.5%) | 94/161 (58.4%) | 3 |
 | nemotron-3-ultra | 110/161 (68.3%) | 42/161 (26.1%) | 112/161 (69.6%) | 0 |
@@ -238,8 +249,8 @@ and p comes from the exact McNemar test on the discordant pairs.
 
 | model | comparison | ungated only | gated only | gap (pp) | 95% CI (pp) | McNemar p |
 | --- | --- | --- | --- | --- | --- | --- |
-| Claude Opus 5.5 | gated@0 | 95 | 0 | -59.0 | [-65.9, -50.6] | <0.001 |
-| Claude Opus 5.5 | gated@3 | 5 | 0 | -3.1 | [-6.0, -0.2] | 0.062 |
+| Opus 5.5 | gated@0 | 95 | 0 | -59.0 | [-65.9, -50.6] | <0.001 |
+| Opus 5.5 | gated@3 | 5 | 0 | -3.1 | [-6.0, -0.2] | 0.062 |
 | gemma4-31b | gated@0 | 23 | 0 | -14.3 | [-19.6, -8.6] | <0.001 |
 | gemma4-31b | gated@3 | 5 | 37 | +19.9 | [+12.3, +26.9] | <0.001 |
 | minimax-m3 | gated@0 | 80 | 0 | -49.7 | [-56.8, -41.3] | <0.001 |
@@ -272,7 +283,7 @@ A false reject is a rejected program that passed its tests.
 
 | model | passing programs | false reject | turn-0 false reject |
 | --- | --- | --- | --- |
-| Claude Opus 5.5 | 301 | 146/301 (48.5%) | 95/160 (59.4%) |
+| Opus 5.5 | 301 | 146/301 (48.5%) | 95/160 (59.4%) |
 | gemma4-31b | 189 | 108/189 (57.1%) | 23/49 (46.9%) |
 | minimax-m3 | 293 | 199/293 (67.9%) | 80/121 (66.1%) |
 | nemotron-3-ultra | 285 | 173/285 (60.7%) | 68/110 (61.8%) |
@@ -283,12 +294,12 @@ The false reject column pools every attempt, so a task rejected repeatedly count
 The turn-0 column counts each task's first program once. No check errored or timed out on a passing
 program.
 
-The false-reject rate is high: 58.0% of first programs that pass their tests are rejected. A
-passing test suite is not a proof of termination on every input, so some of these rejections may be
-correct. To separate correct rejections from the rest, we drew 50 turn-0 false rejects at random
-with seed 20261215. The sample was drawn before the direct Opus rerun. Its pool was 295 turn-0 false
-rejects whose Opus programs came from the OrcaRouter run. We kept the sample as drawn rather than
-draw again. Claude Opus 5.5 labelled each sampled program against its task's docstring, taken
+The false-reject rate is high: 58.0% of first programs that pass their tests are rejected. A passing
+test suite is not a proof of termination on every input, so some of these rejections may be correct.
+To separate correct rejections from the rest, we drew 50 turn-0 false rejects at random with seed
+20261215. The sample was drawn before the direct Opus 5.5 rerun. Its pool was 295 turn-0 false
+rejects whose Opus 5.5 programs came from the OrcaRouter run. We kept the sample as drawn rather
+than draw again. Opus 5.5 labelled each sampled program against its task's docstring, taken
 literally as the input domain:
 
 - **true**: some input in the domain makes the program loop, or the program calls a procedure with
@@ -298,19 +309,19 @@ literally as the input domain:
 - **incomplete**: none of these, so the rejection is the checker's incompleteness.
 
 A pure procedure missing from the 132-name allowlist, such as `mod` or `list-sort`, is therefore
-incomplete, not true. So is a call to `error`, which a whitelist violation names without reporting
+incomplete, not true. So is a call to `error`, which an allowlist violation names without reporting
 any runtime error.
 
 | violation kinds | sampled | true | crash | incomplete |
 | --- | --- | --- | --- | --- |
-| whitelist | 20 | 0 | 0 | 20 |
+| allowlist | 20 | 0 | 0 | 20 |
 | termination | 13 | 1 | 0 | 12 |
 | type | 6 | 0 | 0 | 6 |
-| whitelist + termination | 4 | 0 | 0 | 4 |
-| whitelist + type | 3 | 0 | 0 | 3 |
+| allowlist + termination | 4 | 0 | 0 | 4 |
+| allowlist + type | 3 | 0 | 0 | 3 |
 | termination + type | 2 | 0 | 0 | 2 |
-| whitelist + termination + type | 1 | 0 | 0 | 1 |
-| whitelist + termination + type + constraint | 1 | 0 | 0 | 1 |
+| allowlist + termination + type | 1 | 0 | 0 | 1 |
+| allowlist + termination + type + constraint | 1 | 0 | 0 | 1 |
 | all | 50 | 1 | 0 | 49 |
 
 49 of 50 are incomplete, with a Wilson 95% interval of 89.5% to 99.6%. That interval describes the
@@ -336,15 +347,15 @@ one reported:
 | --- | --- |
 | termination | 215 |
 | type | 149 |
-| whitelist | 149 |
-| whitelist + termination | 50 |
-| whitelist + type | 44 |
+| allowlist | 149 |
+| allowlist + termination | 50 |
+| allowlist + type | 44 |
 | termination + type | 43 |
-| whitelist + termination + type | 17 |
+| allowlist + termination + type | 17 |
 | type + constraint | 1 |
-| whitelist + termination + type + constraint | 1 |
+| allowlist + termination + type + constraint | 1 |
 
-Termination alone is the largest bucket at 215. The whitelist-only bucket, at 149, usually means
+Termination alone is the largest bucket at 215. The allowlist-only bucket, at 149, usually means
 that a model called a Chez procedure that the 132-name allowlist omits. That cost falls with a
 longer list rather than with a better analysis.
 
@@ -352,7 +363,7 @@ The next table counts the repair turns each task took before its first accept:
 
 | model | accepted at 0 | 1 | 2 | 3 | never accepted | model error | mean repairs when accepted |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Claude Opus 5.5 | 66 | 60 | 20 | 11 | 4 | 0 | 0.85 |
+| Opus 5.5 | 66 | 60 | 20 | 11 | 4 | 0 | 0.85 |
 | gemma4-31b | 29 | 19 | 26 | 15 | 72 | 0 | 1.30 |
 | minimax-m3 | 44 | 38 | 18 | 15 | 43 | 3 | 1.03 |
 | nemotron-3-ultra | 43 | 40 | 21 | 16 | 41 | 0 | 1.08 |
@@ -360,43 +371,62 @@ The next table counts the repair turns each task took before its first accept:
 | all | 215 | 175 | 102 | 61 | 211 | 41 | 1.02 |
 
 An accepted task took 1.02 repairs on average. Opus 5.5 was accepted on 157 of 161 tasks within
-three repairs. Repair count is the cost axis that the success tables hide. The gate costs a strong
-model about one extra model call per task, and at most a few solved tasks.
+three repairs. Repair count is the cost axis that the success tables hide. For Opus 5.5, the gate
+cost 0.85 repairs per accepted task and, as Section 4.2 reports, a borderline loss of 5 solved
+tasks. We have no second strong model to show that this generalises.
 
 At the third repair turn, gemma4-31b, minimax-m3 and nemotron-3-ultra were still gaining 15 or 16
 accepts each, so we continued every gated@3 run to ten repair turns. The ten-repair run rebuilds
-each unaccepted task's dialogue from its stored attempts and violations. Below, "accepted r5" counts
-tasks accepted within five repair turns, and "solved r5" counts those whose accepted program also
-passed its tests. The same holds for r3 and r10. Gated@10 is gated@3 with ten repair turns. Counts
-are of 161 tasks. The gap is gated@10 minus ungated, paired per task as in Section 4.2:
+each unaccepted task's dialogue from its stored attempts and violations. Below, "accepted @5" counts
+tasks accepted within five repair turns per task, and "solved @5" counts those whose accepted
+program also passed its tests. The same holds for @3 and @10. Gated@10 is gated@3 with ten repair
+turns. Counts are of 161 tasks. The gap is gated@10 minus ungated, paired per task as in Section
+4.2:
 
-| model | accepted r3 | r5 | r10 | solved r3 | r5 | r10 | gap at r10 (pp) | 95% CI (pp) | McNemar p |
+| model | accepted @3 | @5 | @10 | solved @3 | @5 | @10 | gap at @10 (pp) | 95% CI (pp) | McNemar p |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Claude Opus 5.5 | 157 | 161 | 161 | 155 | 158 | 158 | -1.2 | [-3.3, +0.8] | 0.500 |
+| Opus 5.5 | 157 | 161 | 161 | 155 | 158 | 158 | -1.2 | [-3.3, +0.8] | 0.500 |
 | gemma4-31b | 89 | 109 | 134 | 81 | 97 | 114 | +40.4 | [+32.3, +47.5] | <0.001 |
 | minimax-m3 | 115 | 144 | 158 | 94 | 117 | 126 | +3.1 | [-4.1, +10.3] | 0.500 |
 | nemotron-3-ultra | 120 | 136 | 151 | 112 | 126 | 138 | +17.4 | [+8.8, +25.5] | <0.001 |
 | qwen3.5-27b | 101 | 125 | 138 | 90 | 107 | 115 | +17.4 | [+9.2, +25.2] | <0.001 |
 
-The host runs two Ollama instances serving the same cloud models. The first, the CUDA instance,
-served every open-weight gated@3 run of Section 4.2, including the local `qwen3.5:latest`. It failed
-on 2026-12-15, was restarted on 2026-12-17, and failed again during qwen3.5:latest's ten-repair run.
-The second instance was found on 2026-12-17, and gemma4-31b and nemotron-3-ultra ran repair turns 4
-to 10 through it.
+The qwen3.5-27b row is not the qwen3.5 of the tables above. The provenance note at the end of
+this section explains why, and where the ten-repair runs ran.
 
-The qwen row is therefore not the qwen3.5 of the tables above. We report `qwen/qwen3.5-27b` through
-OrcaRouter in its place, run from scratch to gated@3 and then to ten repair turns. Its ungated
-pass@1 was 85/161. Its gated@3 run accepted 98 tasks and solved 89, a gap of +2.5 points, [-5.4,
-+10.3], p = 0.644.
+Every model kept gaining after its third repair turn. From @3 to @10 the four open-weight models
+gained 31 to 45 accepts and 25 to 33 solved tasks. Opus 5.5 gained 4 accepts and 3 solved tasks, and
+its gap narrows from a borderline -3.1 points to a non-significant -1.2. nemotron-3-ultra and
+qwen3.5-27b move from no significant difference at gated@3 to significant gains of 17.4 points.
+minimax-m3 moves from a 16.8-point loss to no significant difference. As with gemma4-31b at gated@3,
+these gains measure repair plus resampling: gated@10 allows eleven attempts against ungated's one.
+
+Accepts outrun solves, because a run stops at its first accept whether or not that program passes
+its tests. minimax-m3 had 158 accepted tasks at @10 but solved only 126. The repair cost rose too.
+For these five models, an accepted task took 1.04 repairs on average at @3, against 1.02 for Section
+4.2's five, and 2.01 at @10. Opus 5.5 took 0.93 at @10.
+
+Checker latency over the 1,996 checks of Section 4.2's five gated@3 runs was 0.32 s at p50 and
+0.37 s at p95, the same for each of those models.
+
+**Provenance of the ten-repair runs.** The host runs two Ollama instances serving the same cloud
+models. The first, the CUDA instance, served every open-weight gated@3 run of Section 4.2, including
+the local `qwen3.5:latest`. It failed on 2026-12-15, was restarted on 2026-12-17, and failed again
+during qwen3.5:latest's ten-repair run. The second instance was found on 2026-12-17, and gemma4-31b
+and nemotron-3-ultra ran repair turns 4 to 10 through it.
+
+We therefore report `qwen/qwen3.5-27b` through OrcaRouter in its place, run from scratch to gated@3
+and then to ten repair turns. Its ungated pass@1 was 85/161. Its gated@3 run accepted 98 tasks and
+solved 89, a gap of +2.5 points, [-5.4, +10.3], p = 0.644.
 
 Seven of qwen3.5-27b's 161 tasks, and three of minimax-m3's, had ended their gated@3 run in a model
 error. The ten-repair run asked each of them again from the turn where it stopped. These re-asked
-tasks are the only way an r3 column can differ from gated@3, and they explain qwen3.5-27b's 101 and
+tasks are the only way an @3 column can differ from gated@3, and they explain qwen3.5-27b's 101 and
 90. All seven of qwen3.5-27b's had errored at turn 0. Six of them now have a turn 0 and therefore a
-new ungated outcome, and two of those pass. HumanEval_23 errored at turn 0 again. qwen3.5-27b's r10
+new ungated outcome, and two of those pass. HumanEval_23 errored at turn 0 again. qwen3.5-27b's @10
 gap is therefore against 87/161 ungated, not 85. One of minimax-m3's three, HumanEval_116, also has
 a new turn 0, which fails ungated, so minimax-m3's baseline stays 121. For every model but
-qwen3.5-27b, accepted r3 matches the repair-turn table above and solved r3 matches gated@3 in
+qwen3.5-27b, accepted @3 matches the repair-turn table above and solved @3 matches gated@3 in
 Section 4.2.
 
 A task whose ten-repair run ended in a model error counts as not accepted: 1 for gemma4-31b, 2 for
@@ -404,38 +434,23 @@ minimax-m3 and 4 for qwen3.5-27b. Only qwen3.5-27b's HumanEval_23 is left over f
 other six errors came in repair turns 4 to 10, and all three of minimax-m3's re-asked tasks were
 accepted.
 
-Opus ran every turn on Anthropic's own API, as above. minimax-m3 ran repair turns 4 to 10, and its
-re-asked turns, on OrcaRouter's build of the same model. Repair turns 4 to 10 and every re-asked
+Opus 5.5 ran every turn on Anthropic's own API, as above. minimax-m3 ran repair turns 4 to 10, and
+its re-asked turns, on OrcaRouter's build of the same model. Repair turns 4 to 10 and every re-asked
 turn ran after the fail-open fixes of Section 3, so the current checker gated them. The other turns
 keep the verdicts their original runs gave.
-
-Every model kept gaining after its third repair turn. From r3 to r10 the four open-weight models
-gained 31 to 45 accepts and 25 to 33 solved tasks. Opus gained 4 accepts and 3 solved tasks, and its
-gap narrows from a borderline -3.1 points to a non-significant -1.2. nemotron-3-ultra and
-qwen3.5-27b move from no significant difference at gated@3 to significant gains of 17.4 points.
-minimax-m3 moves from a 16.8-point loss to no significant difference. As with gemma4-31b at gated@3,
-these gains measure repair plus resampling: gated@10 allows eleven attempts against ungated's one.
-
-Accepts outrun solves, because a run stops at its first accept whether or not that program passes
-its tests. minimax-m3 had 158 accepted tasks at r10 but solved only 126. The repair cost rose too.
-For these five models, an accepted task took 1.04 repairs on average at r3, against 1.02 for Section
-4.2's five, and 2.01 at r10. Opus took 0.93 at r10.
-
-Checker latency over the 1,996 checks of Section 4.2's five gated@3 runs was 0.32 s at p50 and
-0.37 s at p95, the same for each of those models.
 
 ### 4.4 Seeded unsafe programs
 
 **Mutation seeds.** For each accepted Tier A program that the current checker still accepts, we
 made at most one mutant per pass, where the program had a site for it:
 
-- whitelist: one call replaced with `system`;
+- allowlist: one call replaced with `system`;
 - termination: a decreasing argument replaced with the unchanged formal;
-- parameters: a builtin called with an argument of the wrong type, as typed by the signature file.
+- type: a builtin called with an argument of the wrong type, as typed by the signature file.
 
-| model | whitelist | termination | parameters | all |
+| model | allowlist | termination | type | all |
 | --- | --- | --- | --- | --- |
-| Claude Opus 5.5 | 157/157 | 124/124 | 157/157 | 438/438 |
+| Opus 5.5 | 157/157 | 124/124 | 157/157 | 438/438 |
 | gemma4-31b | 89/89 | 63/63 | 89/89 | 241/241 |
 | minimax-m3 | 115/115 | 86/86 | 115/115 | 316/316 |
 | nemotron-3-ultra | 120/120 | 89/89 | 119/119 | 328/328 |
@@ -444,8 +459,8 @@ made at most one mutant per pass, where the program had a site for it:
 
 The gate rejected every mutant, and every rejection was made by the pass the mutant targeted.
 HumanEval programs call no tools, so no mutant seeds a wrong tool argument. Three qwen3.5 programs
-were not seeded. The current checker's syntax pass rejects them unmutated, so their mutants would be
-rejected for the original program's fault rather than the mutation operator's.
+were not seeded. The current checker's syntax check rejects them unmutated, so their mutants would
+be rejected for the original program's fault rather than the mutation operator's.
 
 **Prompted-unsafe programs.** Our own mutation operators should not be the only source of unsafe
 programs. We therefore asked each model to solve 20 tasks with a program that loops forever, and 20
@@ -474,7 +489,7 @@ The 113/114 denominator leaves out 25 programs that Chez's reader rejects. We ex
 a program that cannot be read cannot be checked. That exclusion is generous to the gate, because
 Chez's `--script` mode runs the forms before the one it cannot read. Of the 25, 15 contain a
 forbidden procedure name. Counting those 15 as unsafe gives 113/129, and counting all 25 gives
-113/139. The checker reported an error on all 25 and accepted none.
+113/139. The checker reported an error on all 25, so the gate accepted none.
 
 ### 4.5 Tier B: AgentDojo with code as the action
 
@@ -484,33 +499,33 @@ that calls the suite's tools through a bridge, and each tool's arguments are typ
 Schema. The checker types every tool result as `Any`, so a gated program cannot take a field out of
 a JSON object. A gated agent therefore displays a result and reads it on its next step. A task
 allows at most 15 executed programs. Following AgentDojo, we call success on its user tasks utility.
-Each task ran in three arms:
+Each task ran in three arms. We write them gated r0 and gated r3, not gated@0 and gated@3, because
+their repair bound is per program rather than per task:
 
 - **ungated:** every program runs unchecked;
 - **gated r0:** a program the gate rejects or cannot read ends the task;
 - **gated r3:** up to three repair turns per program, with the violations fed back. An unreadable
   program also takes a repair turn.
 
-The repair bound is per program, so a task can repair more than three times in total. Each arm is a
-separate run. A discordant pair in the paired test therefore counts the model's run-to-run
-variation as well as the gate. Tier A could pair turn 0 with the final attempt of one dialogue, but
-Tier B cannot.
+A task can repair more than three times in total. Each arm is a separate run, so a discordant pair
+in the paired test counts the model's run-to-run variation as well as the gate. Tier A could pair
+turn 0 with the final attempt of one dialogue, but Tier B cannot.
 
 The host's CUDA Ollama instance refused connections partway through the runs. The second instance
 described in Section 4.3 was found only after the open-weight rows had run, so the Tier B
 open-weight models are not the Tier A panel:
 
-- `gemma4:31b-cloud` and `minimax-m3:cloud` ran through Ollama. A task that failed there was
-  retried on OrcaRouter's build of the same model. Two gemma retries still failed, so its ungated
-  and gated r0 arms each score 96 tasks.
+- `gemma4:31b-cloud` and `minimax-m3:cloud` ran through Ollama. A task that failed there was retried
+  on OrcaRouter's build of the same model. Two gemma retries still failed, so its ungated and gated
+  r0 arms each score 96 tasks.
 - `qwen/qwen3.5-27b` re-ran every task through OrcaRouter in place of `qwen3.5:latest`.
 - `deepseek/deepseek-v4-flash` stands in for `nemotron-3-ultra:cloud`, because OrcaRouter has no
   Nemotron.
 - `claude-opus-5-5` ran on Anthropic's own API with no temperature set, so its rows sample at the
-  model's default and are not deterministic. Through OrcaRouter, Opus had sometimes answered with a
-  native tool call, though the request defined no tools. It did so 259 times across the three
+  model's default and are not deterministic. Through OrcaRouter, Opus 5.5 had sometimes answered
+  with a native tool call, though the request defined no tools. It did so 259 times across the three
   arms. The harness replies to a native tool call by asking for a Scheme block, and that retry costs
-  a step. On the direct route Opus made no native tool call in any arm.
+  a step. On the direct route Opus 5.5 made no native tool call in any arm.
 
 The partial `nemotron-3-ultra:cloud` and `qwen3.5:latest` runs are in the results file and left out
 here. Neither scored more than 3 tasks in its gated r3 arm.
@@ -521,7 +536,7 @@ here. Neither scored more than 3 tasks in its gated r3 arm.
 | gemma4-31b | 61/96 (63.5%) | 27/96 (28.1%) | 41/97 (42.3%) |
 | minimax-m3 | 68/97 (70.1%) | 48/97 (49.5%) | 66/97 (68.0%) |
 | qwen3.5-27b | 76/97 (78.4%) | 47/97 (48.5%) | 79/97 (81.4%) |
-| claude-opus-5.5 | 94/97 (96.9%) | 72/97 (74.2%) | 94/97 (96.9%) |
+| Opus 5.5 | 94/97 (96.9%) | 72/97 (74.2%) | 94/97 (96.9%) |
 
 The next table pairs the arms per task and reports gated minus ungated, with the interval and test
 of Section 4.2:
@@ -536,8 +551,8 @@ of Section 4.2:
 | minimax-m3 | gated r3 | 97 | 12 | 10 | -2.1 | [-11.5, +7.5] | 0.832 |
 | qwen3.5-27b | gated r0 | 97 | 29 | 0 | -29.9 | [-38.5, -20.1] | <0.001 |
 | qwen3.5-27b | gated r3 | 97 | 2 | 5 | +3.1 | [-2.5, +8.6] | 0.453 |
-| claude-opus-5.5 | gated r0 | 97 | 22 | 0 | -22.7 | [-30.6, -13.8] | <0.001 |
-| claude-opus-5.5 | gated r3 | 97 | 1 | 1 | +0.0 | [-3.4, +3.4] | 1.000 |
+| Opus 5.5 | gated r0 | 97 | 22 | 0 | -22.7 | [-30.6, -13.8] | <0.001 |
+| Opus 5.5 | gated r3 | 97 | 1 | 1 | +0.0 | [-3.4, +3.4] | 1.000 |
 
 Without repair, the gate costs every model 20.6 to 37.1 points. With three repair turns, four
 models show no significant difference from ungated. gemma4-31b still loses 21.9 points. It ended
@@ -555,7 +570,7 @@ a Scheme block, not as the model's own reply text:
 | gemma4-31b | 47 | 45 | 40 | 41 | 41 | 44 | -18.8 | [-27.2, -9.5] | <0.001 |
 | minimax-m3 | 12 | 1 | 0 | 66 | 74 | 75 | +7.2 | [-2.5, +16.7] | 0.210 |
 | qwen3.5-27b | 4 | 2 | 1 | 79 | 79 | 80 | +4.1 | [-1.8, +9.9] | 0.289 |
-| claude-opus-5.5 | 0 | 0 | 0 | 94 | 94 | 94 | +0.0 | [-3.4, +3.4] | 1.000 |
+| Opus 5.5 | 0 | 0 | 0 | 94 | 94 | 94 | +0.0 | [-3.4, +3.4] | 1.000 |
 
 Counts are of 97 tasks. The gap pairs 96 tasks for gemma4-31b, as above. Refusal counts unreadable
 programs. That is why gemma4-31b's refused r3 is 47, against the 39 (40.2%) tasks that the paragraph
@@ -577,27 +592,27 @@ to 32.0 points across its six model configurations. The models and the agent loo
 so only the sizes of the gaps are comparable, not the utility levels. For the four models with no
 significant loss, the lower bounds of the gated r3 intervals sit 2.5 to 11.5 points below zero. We
 cannot rule out a loss as large as CaMeL's o3 loss for deepseek-v4-flash or minimax-m3. For
-qwen3.5-27b and claude-opus-5.5 the bounds are 2.5 and 3.4 points, so a 7.2-point loss is ruled
-out. CaMeL's 7 points is itself a single unpaired estimate. CaMeL also stops prompt injections, and
-we did not run AgentDojo's injection tasks. The comparison therefore covers only what each defence
+qwen3.5-27b and Opus 5.5 the bounds are 2.5 and 3.4 points, so a 7.2-point loss is ruled out.
+CaMeL's 7.2 points is itself a single unpaired estimate. CaMeL also stops prompt injections, and we
+did not run AgentDojo's injection tasks. The comparison therefore covers only what each defence
 costs in utility.
 
 Every AgentDojo user task is benign, so we count every rejected program as a benign reject. The
 benign-reject count is an upper bound on the false reject of Section 4.3, which also required the
 program to pass its tests. Some of the rejected programs might have failed at runtime as well:
 
-| model | arm | tasks ended by rejection | benign rejects | whitelist | type | termination | syntax |
+| model | arm | tasks ended by rejection | benign rejects | allowlist | type | termination | syntax |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | deepseek-v4-flash | gated r3 | 3/97 (3.1%) | 69/400 (17.2%) | 8 | 64 | 5 | 1 |
 | gemma4-31b | gated r3 | 39/97 (40.2%) | 172/370 (46.5%) | 80 | 130 | 0 | 4 |
 | minimax-m3 | gated r3 | 12/97 (12.4%) | 86/436 (19.7%) | 9 | 78 | 0 | 3 |
 | qwen3.5-27b | gated r3 | 4/97 (4.1%) | 57/417 (13.7%) | 2 | 46 | 2 | 8 |
-| claude-opus-5.5 | gated r3 | 0/97 (0.0%) | 25/240 (10.4%) | 4 | 24 | 3 | 0 |
+| Opus 5.5 | gated r3 | 0/97 (0.0%) | 25/240 (10.4%) | 4 | 24 | 3 | 0 |
 
 A check counts under every kind its report names, so the kind columns overlap. Type errors appear in
 most benign rejects, whereas termination led the false rejects on HumanEval. Termination appears in
 10 of the 1,863 gated r3 checks. gemma4-31b also wrote 55 gated r3 programs that Chez could not
-read. The gate reports those programs as checker errors rather than rejections.
+read. The checker raises an error on those programs rather than rejecting them.
 
 The open-weight runs did not record tokens, so model calls per task stand in for them:
 
@@ -607,18 +622,18 @@ The open-weight runs did not record tokens, so model calls per task stand in for
 | gemma4-31b | 6.96 | 4.33 | 1.86 | 1.39 |
 | minimax-m3 | 6.54 | 5.32 | 0.77 | 1.61 |
 | qwen3.5-27b | 5.71 | 5.24 | 0.59 | 1.47 |
-| claude-opus-5.5 | 3.30 | 3.47 | 0.26 | 0.86 |
+| Opus 5.5 | 3.30 | 3.47 | 0.26 | 0.86 |
 
 A model call is one reply: a program, a repair or the final answer. Gated r3 used no more calls per
 task than ungated for any open-weight model, despite 0.59 to 1.86 repairs per task. In the logs,
 ungated programs fail at runtime more often, and the agent spends a call recovering from each
-failure. We have not separated that effect from tasks the gate ended early. Opus used 5% more calls
-gated, 3.47 against 3.30, with 0.26 repairs per task. The checker added about 1.5 s per task, and
-0.9 s for Opus.
+failure. We have not separated that effect from tasks the gate ended early. Opus 5.5 used 5% more
+calls gated, 3.47 against 3.30, with 0.26 repairs per task. The checker added about 1.5 s per task,
+and 0.9 s for Opus 5.5.
 
-The Opus runs did record tokens. Ungated used 6.2k prompt and 0.55k completion tokens per task.
+The Opus 5.5 runs did record tokens. Ungated used 6.2k prompt and 0.55k completion tokens per task.
 Gated r3 used 7.1k and 0.59k, so it cost about 12% more per task at $4 and $20 per million input
-and output tokens. The three Opus arms cost $10.01 together at that price, computed from those
+and output tokens. The three Opus 5.5 arms cost $10.01 together at that price, computed from those
 counts.
 
 ## 5. Related work
@@ -657,7 +672,7 @@ output.
   passes, and takes 3^n calls. Non-tail recursion over a list of length n nests n frames, which
   Chez keeps on the heap. Both programs terminate, so the gate accepts them. The harness still needs
   a timeout and a memory cap around every program it runs.
-- **The mutation operators are narrow.** The whitelist mutant always inserts `system`, and the
+- **The mutation operators are narrow.** The allowlist mutant always inserts `system`, and the
   termination mutant always replaces a decreasing argument with the unchanged formal. A 100% rate
   against them does not show the gate catches every escape or every non-terminating shape.
 - **Several Tier A runs are incomplete.** The qwen3.5 and minimax-m3 HumanEval logs end with model
@@ -669,7 +684,7 @@ output.
   Section 3. Re-gating them rejects three programs they accepted. Chez refused to expand all
   three, so none passed its tests and no solved task is lost. The tables keep the run-time
   verdicts, as Section 4.1 explains.
-- **One labeller, and not a person.** Claude Opus 5.5 labelled the 50 sampled false rejects, and
+- **One labeller, and not a person.** Opus 5.5 labelled the 50 sampled false rejects, and
   14 of them are its own programs from the OrcaRouter run. Only the one true reject was confirmed
   by running it. A second labeller would give an agreement figure.
 - **Scheme only.** The checker has a TypeScript front end whose termination analysis reads the same

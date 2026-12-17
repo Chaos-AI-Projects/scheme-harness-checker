@@ -122,7 +122,7 @@ cap is a violation.
 
 A rejected program returns one line per violation to the model, which may then write a new program.
 We call each such round a repair turn. Section 4 reports results with zero and with three repair
-turns.
+turns, and Sections 4.3 and 4.5 also report ten.
 
 ## 3. Soundness and incompleteness
 
@@ -144,9 +144,10 @@ Fail-open bugs have already been found and fixed, which is why the claim is stat
 - the type pass returned Any for every `do` form, so a wrongly typed builtin argument inside a `do`
   loop was never checked.
 
-The four open-weight HumanEval runs in Section 4 predate both fixes. Their acceptance numbers may
+The four open-weight HumanEval runs in Section 4.2 predate both fixes. Their acceptance numbers may
 therefore include a program the current checker rejects, and Section 6 lists re-checking them as
-owed before submission. The Opus run postdates both.
+owed before submission. The Opus run postdates both, as do the qwen3.5-27b run, every repair turn
+after the third and every re-asked turn in Section 4.3.
 
 The gate is incomplete by design, and the known losses are:
 
@@ -247,7 +248,8 @@ points for Opus 5.5. With three repair turns the picture splits several ways:
   small and borderline, and we do not call it either way.
 - gemma4-31b gains 19.9 points. Gated@3 gives four attempts against ungated's one, and the
   violation text is extra feedback, so this gain measures repair plus resampling, not the gate.
-- minimax-m3 loses 16.8 points, a cost that repair does not recover.
+- minimax-m3 loses 16.8 points, a cost that three repair turns do not recover. With ten
+  repair turns minimax-m3 shows no significant difference, as Section 4.3 shows.
 - qwen3.5 gains 5.0 points, which is not significant (p = 0.152).
 
 The comparison to CaMeL (Debenedetti et al., 2025), which solves 77% of AgentDojo tasks against 84%
@@ -348,7 +350,66 @@ An accepted task took 1.02 repairs on average. Opus 5.5 was accepted on 157 of 1
 three repairs. That is the cost axis the success tables hide: the gate costs a strong model about
 one extra model call per task, and at most a few solved tasks.
 
-Checker latency over 1,996 checks was 0.32 s at p50 and 0.37 s at p95, the same for every model.
+At the third repair turn, gemma4-31b, minimax-m3 and nemotron-3-ultra were still gaining 15 or 16
+accepts each, so we continued every gated@3 run to ten repair turns. The ten-repair run rebuilds
+each unaccepted task's dialogue from its stored attempts and violations. Below, "accepted r5" counts
+tasks accepted within five repair turns, and "solved r5" those whose accepted program also passed
+its tests; likewise for r3 and r10. Gated@10 is gated@3 with ten repair turns. Counts are of 161
+tasks. The gap is gated@10 minus ungated, paired per task as in Section 4.2:
+
+| model | accepted r3 | r5 | r10 | solved r3 | r5 | r10 | gap at r10 (pp) | 95% CI (pp) | McNemar p |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Claude Opus 5.5 | 157 | 161 | 161 | 155 | 158 | 158 | -1.2 | [-3.3, +0.8] | 0.500 |
+| gemma4-31b | 89 | 109 | 134 | 81 | 97 | 114 | +40.4 | [+32.3, +47.5] | <0.001 |
+| minimax-m3 | 115 | 144 | 158 | 94 | 117 | 126 | +3.1 | [-4.1, +10.3] | 0.500 |
+| nemotron-3-ultra | 120 | 136 | 151 | 112 | 126 | 138 | +17.4 | [+8.8, +25.5] | <0.001 |
+| qwen3.5-27b | 101 | 125 | 138 | 90 | 107 | 115 | +17.4 | [+9.2, +25.2] | <0.001 |
+
+The host runs two Ollama instances serving the same cloud models. The first, the CUDA instance,
+served every open-weight gated@3 run of Section 4.2, including the local `qwen3.5:latest`. It failed
+on 2026-12-15, was restarted on 2026-12-17, and failed again during qwen3.5:latest's ten-repair run.
+The second instance was found on 2026-12-17, and gemma4-31b and nemotron-3-ultra ran repair turns 4
+to 10 through it.
+
+The qwen row is therefore not the qwen3.5 of the tables above. We report `qwen/qwen3.5-27b` through
+OrcaRouter in its place, run from scratch to gated@3 and then to ten repair turns. Its ungated
+pass@1 was 85/161. Its gated@3 run accepted 98 tasks and solved 89, a gap of +2.5 points, [-5.4,
++10.3], p = 0.644.
+
+Seven of qwen3.5-27b's 161 tasks, and three of minimax-m3's, had ended their gated@3 run in a model
+error. The ten-repair run asked each of them again from the turn where it stopped. These re-asked
+tasks are the only way an r3 column can differ from gated@3, and they explain qwen3.5-27b's 101 and
+90. All seven of qwen3.5-27b's had errored at turn 0. Six of them now have a turn 0, and so a new
+ungated outcome, and two of those pass. HumanEval_23 errored at turn 0 again. qwen3.5-27b's r10 gap
+is therefore against 87/161 ungated, not 85. One of minimax-m3's three, HumanEval_116, also has a
+new turn 0, which fails ungated, so minimax-m3's baseline stays 121. For every model but
+qwen3.5-27b, accepted r3 matches the repair-turn table above and solved r3 matches gated@3 in
+Section 4.2.
+
+A task whose ten-repair run ended in a model error counts as not accepted: 1 for gemma4-31b, 2 for
+minimax-m3 and 4 for qwen3.5-27b. Only qwen3.5-27b's HumanEval_23 is left over from gated@3. The
+other six errors came in repair turns 4 to 10, and all three of minimax-m3's re-asked tasks were
+accepted.
+
+Opus ran every turn on Anthropic's own API, as above. minimax-m3 ran repair turns 4 to 10, and its
+re-asked turns, on OrcaRouter's build of the same model. Repair turns 4 to 10 and every re-asked
+turn ran after the fail-open fixes of Section 3, so the current checker gated them. The other turns
+keep the verdicts their original runs gave.
+
+Every model kept gaining after its third repair turn. From r3 to r10 the four open-weight models
+gained 31 to 45 accepts and 25 to 33 solved tasks. Opus gained 4 accepts and 3 solved tasks, and its
+gap narrows from a borderline -3.1 points to a non-significant -1.2. nemotron-3-ultra and
+qwen3.5-27b move from no significant difference at gated@3 to significant gains of 17.4 points.
+minimax-m3 moves from a 16.8-point loss to no significant difference. As with gemma4-31b at gated@3,
+these gains measure repair plus resampling: gated@10 allows eleven attempts against ungated's one.
+
+Accepts outrun solves, because a run stops at its first accept whether or not that program passes
+its tests. minimax-m3 had 158 accepted tasks at r10 but solved only 126. The cost rose too. For
+these five models, an accepted task took 1.04 repairs on average at r3, against 1.02 for Section
+4.2's five, and 2.01 at r10. Opus took 0.93 at r10.
+
+Checker latency over the 1,996 checks of Section 4.2's five gated@3 runs was 0.32 s at p50 and
+0.37 s at p95, the same for each of those models.
 
 ### 4.4 Seeded unsafe programs
 
@@ -421,8 +482,9 @@ separate run. A discordant pair in the paired test therefore counts the model's 
 variation as well as the gate. Tier A could pair turn 0 with the final attempt of one dialogue, but
 Tier B cannot.
 
-The panel's Ollama host refused connections partway through the runs, so the rows are not the Tier
-A panel:
+The host's CUDA Ollama instance refused connections partway through the runs. The second instance
+described in Section 4.3 was found only after the open-weight rows had run, so the rows are not the
+Tier A panel:
 
 - `gemma4:31b-cloud` and `minimax-m3:cloud` ran through Ollama. A task that failed there was
   retried on OrcaRouter's build of the same model. Two gemma retries still failed, so its ungated
@@ -465,6 +527,32 @@ Paired per task, gated minus ungated, with the interval and test of Section 4.2:
 Without repair, the gate costs every model 20.6 to 37.1 points. With three repair turns, four
 models show no significant difference from ungated. gemma4-31b still loses 21.9 points. It ended
 40.2% of its gated r3 tasks on a rejection, against 0.0% to 12.4% for the other four.
+
+Here a task is refused when its gate turns down more programs in a row than the repair bound
+allows. A program Chez cannot read counts toward that streak, since it takes a repair turn just as a
+rejection does. We resumed every gated r3 task that was refused, allowing ten repair turns per
+program, and the rest carry over unchanged. A resumed task shows the model each earlier program as
+a Scheme block, not as the model's own reply text:
+
+| model | refused r3 | r5 | r10 | utility r3 | r5 | r10 | gap at r10 (pp) | 95% CI (pp) | McNemar p |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| deepseek-v4-flash | 3 | 0 | 0 | 79 | 80 | 80 | +2.1 | [-6.1, +10.2] | 0.804 |
+| gemma4-31b | 47 | 45 | 40 | 41 | 41 | 44 | -18.8 | [-27.2, -9.5] | <0.001 |
+| minimax-m3 | 12 | 1 | 0 | 66 | 74 | 75 | +7.2 | [-2.5, +16.7] | 0.210 |
+| qwen3.5-27b | 4 | 2 | 1 | 79 | 79 | 80 | +4.1 | [-1.8, +9.9] | 0.289 |
+| claude-opus-5.5 | 0 | 0 | 0 | 94 | 94 | 94 | +0.0 | [-3.4, +3.4] | 1.000 |
+
+Counts are of 97 tasks. The gap pairs 96 tasks for gemma4-31b, as above. Counting unreadable
+programs is why gemma4-31b's refused r3 is 47, against the 39 (40.2%) the paragraph above says it
+ended on a rejection. The r5 columns come from the r10 run. A task the r5 bound would have stopped,
+at its sixth refusal in a row, kept running there and has no r5 score. It counts as unsolved, so
+r5 utility is a lower bound. That affects 45 gemma4-31b tasks, 2 qwen3.5-27b tasks and 1
+minimax-m3 task. gemma4-31b's resumed tasks went through the host's second Ollama instance, which
+serves the same cloud model. minimax-m3's 12 resumed tasks ran on OrcaRouter's build of it.
+
+Ten repair turns changed no conclusion in Tier B. Utility rose by at most 9 tasks, for minimax-m3.
+gemma4-31b still loses 18.8 points, and its refused tasks fell only from 47 to 40. The other four
+still show no significant difference from ungated.
 
 CaMeL's best model is o3 at high reasoning effort. With it, CaMeL solves 77.3% of AgentDojo's user
 tasks against 84.5% for the native tool-calling API, a 7.2-point loss (Debenedetti et al., 2025,
@@ -555,11 +643,13 @@ violations, and to measure its cost on real model output.
 - **The mutation operators are narrow.** The whitelist mutant always inserts `system`, and the
   termination mutant always replaces a decreasing argument with the unchanged formal. A 100% rate
   against them does not show the gate catches every escape or every non-terminating shape.
-- **Two Tier A runs are incomplete.** The qwen3.5 and minimax-m3 HumanEval logs end with model
+- **Several Tier A runs are incomplete.** The qwen3.5 and minimax-m3 HumanEval logs end with model
   errors on 38 and 3 tasks, and carry no completion marker. Those tasks are scored as failures.
-  The qwen3.5 prompted-unsafe run also has no completion marker.
-- **Every open-weight Tier A run predates a fail-open fix** listed in Section 3. The accepted
-  programs must be re-checked at the current checker before submission.
+  The qwen3.5 prompted-unsafe run also has no completion marker. In Section 4.3, the qwen3.5-27b
+  gated@3 run ends with model errors on 7 tasks. The ten-repair runs end with them on 1 task for
+  gemma4-31b, 2 for minimax-m3 and 4 for qwen3.5-27b. These are scored as failures too.
+- **The four open-weight gated@3 runs of Section 4.2 predate a fail-open fix** listed in Section 3.
+  The accepted programs must be re-checked at the current checker before submission.
 - **One labeller, and not a person.** Claude Opus 5.5 labelled the 50 sampled false rejects, and
   14 of them are its own programs from the OrcaRouter run. Only the one true reject was confirmed
   by running it. A second labeller would give an agreement figure.
@@ -569,9 +659,9 @@ violations, and to measure its cost on real model output.
   has been evaluated.
 - **Tier B measures utility only.** AgentDojo's injection tasks were not run, so the gate has no
   attack-success number. No mutant seeds a wrong tool argument either.
-- **Tier B's panel differs from Tier A's.** An Ollama outage left the nemotron-3-ultra and
-  qwen3.5 runs partial. deepseek-v4-flash and qwen3.5-27b stand in for them. Each arm is a separate
-  run, so the paired test counts run-to-run variation as well as the gate.
+- **Tier B's panel differs from Tier A's.** An outage of the host's CUDA Ollama instance left the
+  nemotron-3-ultra and qwen3.5 runs partial. deepseek-v4-flash and qwen3.5-27b stand in for them.
+  Each arm is a separate run, so the paired test counts run-to-run variation as well as the gate.
 - **Tier B recorded tokens for Opus 5.5 alone.** The open-weight rows have model calls only. A
   repair turn resends the conversation, so token cost grows faster than the call count suggests.
 

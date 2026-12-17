@@ -368,6 +368,20 @@ class TestCurve(unittest.TestCase):
         self.assertIn("rounds 4 to 10 and every re-asked turn ran on OrcaRouter", minimax)
         self.assertTrue(minimax.endswith("num_ctx 32768."), minimax)
 
+    def test_host_note_names_the_opus_and_nemotron_hosts(self):
+        # HC-97: Opus left OrcaRouter for Anthropic's own API after round 3, and Nemotron
+        # moved between the host's two Ollama instances; neither may borrow another's host
+        note = t.host_note({"anthropic-claude-opus-5.5-r10": [], "nemotron-3-ultra-cloud-r10": []})
+        opus, nemotron = note.split(". In nemotron-3-ultra-cloud-r10, ")
+        self.assertTrue(opus.startswith("In anthropic-claude-opus-5.5-r10, "), opus)
+        self.assertIn("rounds 0 to 3 ran on OrcaRouter as anthropic/claude-opus-5.5", opus)
+        self.assertIn("rounds 4 to 10 ran on Anthropic's own API as claude-opus-5-5", opus)
+        self.assertIn("no temperature", opus)
+        self.assertNotIn("Ollama", opus)
+        self.assertIn("rounds 4 to 10 ran through its second instance on port 11435", nemotron)
+        self.assertNotIn("OrcaRouter", nemotron)
+        self.assertNotIn("No host is written down", note)
+
     def test_host_note_lists_only_the_files_present(self):
         note = t.host_note({"minimax-m3-cloud-r10": [], "zz-r10": [], "aa-r10": []})
         self.assertNotIn("gemma", note)

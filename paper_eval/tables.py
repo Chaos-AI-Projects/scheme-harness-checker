@@ -278,7 +278,9 @@ CURVE_NOTE = ("Each gated r3 task that ended by rejection was resumed to 10 repa
               " of which model ran each row names the host each part ran on. That table"
               " cannot tell the host's two Ollama instances apart, since both serve the"
               " same cloud model under one name: gemma4:31b-cloud's resumed runs went"
-              " through the second Ollama instance on port 11435, Ollama 0.32.3.")
+              " through the second Ollama instance on port 11435, Ollama 0.32.3."
+              " A row labelled claude-opus-5-5 ran on Anthropic's own API with no"
+              " temperature set, because that API refuses a temperature of 0.")
 
 
 def tier_b_cut(r10: dict, r3: dict | None, k: int) -> tuple[bool, bool | None]:

@@ -398,6 +398,11 @@ class TestTierBCurve(unittest.TestCase):
             # one model label covers both of the host's Ollama instances, so the note says which
             self.assertEqual("gemma4:31b-cloud's resumed runs went through the second Ollama"
                              " instance on port 11435, Ollama 0.32.3." in text, shown)
+            # a bare claude-opus-5-5 label is the only sign the host changed, so the note
+            # names that host and the missing temperature (HC-97)
+            self.assertEqual("A row labelled claude-opus-5-5 ran on Anthropic's own API with no"
+                             " temperature set, because that API refuses a temperature of 0."
+                             in text, shown)
 
     def test_a_streak_reaching_exactly_k_plus_one_ends_it_and_k_does_not(self):
         r10 = task("m", "slack", True, 10, steps=run("RRRRRA"))

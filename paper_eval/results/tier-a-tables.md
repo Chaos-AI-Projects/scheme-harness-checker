@@ -94,18 +94,22 @@ Each task whose run ended in a model error, grouped by error. Some had answered 
 
 | model | tasks | accepted r3 | accepted r5 | accepted r10 | solved r3 | solved r5 | solved r10 | re-asked after a model error |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| anthropic-claude-opus-5.5-r10 | 161 | 158/161 (98.1%) | 161/161 (100.0%) | 161/161 (100.0%) | 151/161 (93.8%) | 153/161 (95.0%) | 153/161 (95.0%) | 0 |
 | gemma4-31b-cloud-r10 | 161 | 89/161 (55.3%) | 109/161 (67.7%) | 134/161 (83.2%) | 81/161 (50.3%) | 97/161 (60.2%) | 114/161 (70.8%) | 0 |
 | minimax-m3-cloud-r10 | 161 | 115/161 (71.4%) | 144/161 (89.4%) | 158/161 (98.1%) | 94/161 (58.4%) | 117/161 (72.7%) | 126/161 (78.3%) | 3 |
-| all | 322 | 204/322 (63.4%) | 253/322 (78.6%) | 292/322 (90.7%) | 175/322 (54.3%) | 214/322 (66.5%) | 240/322 (74.5%) | 3 |
+| nemotron-3-ultra-cloud-r10 | 161 | 120/161 (74.5%) | 136/161 (84.5%) | 151/161 (93.8%) | 112/161 (69.6%) | 126/161 (78.3%) | 138/161 (85.7%) | 0 |
+| all | 644 | 482/644 (74.8%) | 550/644 (85.4%) | 604/644 (93.8%) | 438/644 (68.0%) | 493/644 (76.6%) | 531/644 (82.5%) | 3 |
 
-Each -r10 file continues a gated@3 run to ten repairs, so rounds 0 to 3 are the original run. A task whose gated@3 run ended in a model error was asked again from the turn where that run stopped; the last column counts them, and only they can make the r3 columns differ from the gated@3 table. A run stops at its first accept, so accepted at rN is an accept within N repairs and solved also passes. A task that ends in a model error counts as not accepted; the repair turns table below counts them. Tier A records carry no model field, so the files cannot show where a run was served. In gemma4-31b-cloud-r10, every round ran on Ollama's cloud model: rounds 0 to 3 through the host's Ollama on port 11434, and after that instance died rounds 4 to 10 ran through its second instance on port 11435, Ollama 0.32.3. In minimax-m3-cloud-r10, rounds 0 to 3 ran on Ollama, while rounds 4 to 10 and every re-asked turn ran on OrcaRouter's build of the same model, whose output limit is max_tokens 32768 rather than Ollama's num_ctx 32768.
+Each -r10 file continues a gated@3 run to ten repairs, so rounds 0 to 3 are the original run. A task whose gated@3 run ended in a model error was asked again from the turn where that run stopped; the last column counts them, and only they can make the r3 columns differ from the gated@3 table. A run stops at its first accept, so accepted at rN is an accept within N repairs and solved also passes. A task that ends in a model error counts as not accepted; the repair turns table below counts them. Tier A records carry no model field, so the files cannot show where a run was served. In anthropic-claude-opus-5.5-r10, rounds 0 to 3 ran on OrcaRouter as anthropic/claude-opus-5.5, while rounds 4 to 10 ran on Anthropic's own API as claude-opus-5-5 with no temperature set, because that API refuses a temperature of 0. In gemma4-31b-cloud-r10, every round ran on Ollama's cloud model: rounds 0 to 3 through the host's Ollama on port 11434, and after that instance died rounds 4 to 10 ran through its second instance on port 11435, Ollama 0.32.3. In minimax-m3-cloud-r10, rounds 0 to 3 ran on Ollama, while rounds 4 to 10 and every re-asked turn ran on OrcaRouter's build of the same model, whose output limit is max_tokens 32768 rather than Ollama's num_ctx 32768. In nemotron-3-ultra-cloud-r10, every round ran on Ollama's cloud model: rounds 0 to 3 through the host's Ollama on port 11434, and after that instance died rounds 4 to 10 ran through its second instance on port 11435, Ollama 0.32.3.
 
 ## Gated@10 vs ungated, paired per task
 
 | model | comparison | ungated only | gated only | gap (pp) | 95% CI (pp) | McNemar p |
 | --- | --- | --- | --- | --- | --- | --- |
+| anthropic-claude-opus-5.5-r10 | gated@10 | 4 | 4 | +0.0 | [-3.6, +3.6] | 1.000 |
 | gemma4-31b-cloud-r10 | gated@10 | 0 | 65 | +40.4 | [+32.3, +47.5] | <0.001 |
 | minimax-m3-cloud-r10 | gated@10 | 15 | 20 | +3.1 | [-4.1, +10.3] | 0.500 |
+| nemotron-3-ultra-cloud-r10 | gated@10 | 12 | 40 | +17.4 | [+8.8, +25.5] | <0.001 |
 
 As the paired table above, with gated@10 in place of gated@3. A re-asked task whose model error came at turn 0 has a new turn 0, run where that file's later rounds ran, so its ungated outcome is the new one.
 
@@ -113,9 +117,11 @@ As the paired table above, with gated@10 in place of gated@3. A re-asked task wh
 
 | model | accepted at 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | never accepted | model error | mean repairs when accepted |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| anthropic-claude-opus-5.5-r10 | 41 | 72 | 33 | 12 | 2 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1.16 |
 | gemma4-31b-cloud-r10 | 29 | 19 | 26 | 15 | 11 | 9 | 8 | 9 | 2 | 4 | 2 | 26 | 1 | 2.90 |
 | minimax-m3-cloud-r10 | 44 | 38 | 18 | 15 | 18 | 11 | 6 | 4 | 3 | 0 | 1 | 1 | 2 | 2.18 |
-| all | 73 | 57 | 44 | 30 | 29 | 20 | 14 | 13 | 5 | 4 | 3 | 27 | 3 | 2.51 |
+| nemotron-3-ultra-cloud-r10 | 43 | 40 | 21 | 16 | 11 | 5 | 7 | 3 | 1 | 2 | 2 | 10 | 0 | 2.04 |
+| all | 157 | 169 | 98 | 58 | 42 | 26 | 21 | 16 | 6 | 6 | 5 | 37 | 3 | 2.03 |
 
 Repairs before the first accept. A never-accepted task spent all ten repairs.
 

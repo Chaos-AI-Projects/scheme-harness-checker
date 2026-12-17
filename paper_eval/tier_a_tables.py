@@ -295,6 +295,10 @@ SECTIONS = [
 
 # Where each resumed file ran. The records cannot say, so a new -r10 file needs a line here.
 RESUMED_HOSTS = {
+    "anthropic-claude-opus-5.5-r10":
+        "rounds 0 to 3 ran on OrcaRouter as anthropic/claude-opus-5.5, while rounds 4 to 10"
+        " ran on Anthropic's own API as claude-opus-5-5 with no temperature set, because"
+        " that API refuses a temperature of 0",
     "gemma4-31b-cloud-r10":
         "every round ran on Ollama's cloud model: rounds 0 to 3 through the host's Ollama"
         " on port 11434, and after that instance died rounds 4 to 10 ran through its second"
@@ -303,6 +307,10 @@ RESUMED_HOSTS = {
         "rounds 0 to 3 ran on Ollama, while rounds 4 to 10 and every re-asked turn ran on"
         " OrcaRouter's build of the same model, whose output limit is max_tokens 32768"
         " rather than Ollama's num_ctx 32768",
+    "nemotron-3-ultra-cloud-r10":
+        "every round ran on Ollama's cloud model: rounds 0 to 3 through the host's Ollama"
+        " on port 11434, and after that instance died rounds 4 to 10 ran through its second"
+        " instance on port 11435, Ollama 0.32.3",
 }
 
 

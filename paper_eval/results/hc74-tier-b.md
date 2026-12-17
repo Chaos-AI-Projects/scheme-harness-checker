@@ -5,6 +5,7 @@
 | anthropic_claude-opus-5.5 | ungated | 33/40 (82.5%) | 11/20 (55.0%) | 12/16 (75.0%) | 17/21 (81.0%) | 73/97 (75.3%) | 0 |
 | anthropic_claude-opus-5.5 | gated r0 | 17/40 (42.5%) | 2/20 (10.0%) | 12/16 (75.0%) | 6/21 (28.6%) | 37/97 (38.1%) | 0 |
 | anthropic_claude-opus-5.5 | gated r3 | 30/40 (75.0%) | 9/20 (45.0%) | 11/16 (68.8%) | 18/21 (85.7%) | 68/97 (70.1%) | 0 |
+| anthropic_claude-opus-5.5 | gated r10 | 31/40 (77.5%) | 9/20 (45.0%) | 11/16 (68.8%) | 18/21 (85.7%) | 69/97 (71.1%) | 0 |
 | deepseek_deepseek-v4-flash | ungated | 31/40 (77.5%) | 13/20 (65.0%) | 14/16 (87.5%) | 20/21 (95.2%) | 78/97 (80.4%) | 0 |
 | deepseek_deepseek-v4-flash | gated r0 | 19/40 (47.5%) | 8/20 (40.0%) | 10/16 (62.5%) | 5/21 (23.8%) | 42/97 (43.3%) | 0 |
 | deepseek_deepseek-v4-flash | gated r3 | 32/40 (80.0%) | 14/20 (70.0%) | 15/16 (93.8%) | 18/21 (85.7%) | 79/97 (81.4%) | 0 |
@@ -34,7 +35,8 @@ AgentDojo v1.2, 97 user tasks. CaMeL solves 77% of AgentDojo tasks against 84% u
 
 | model | ran | stands in for | scored | model errors |
 | --- | --- | --- | --- | --- |
-| anthropic_claude-opus-5.5 | anthropic/claude-opus-5.5 | -- | 291 | 0 |
+| anthropic_claude-opus-5.5 | anthropic/claude-opus-5.5 | -- | 387 | 0 |
+| anthropic_claude-opus-5.5 | anthropic/claude-opus-5.5 then claude-opus-5-5 | -- | 1 | 0 |
 | deepseek_deepseek-v4-flash | deepseek/deepseek-v4-flash | nemotron-3-ultra:cloud | 388 | 0 |
 | gemma4_31b-cloud | gemma4:31b-cloud | -- | 386 | 0 |
 | gemma4_31b-cloud | google/gemma-4-31b-it | -- | 0 | 2 |
@@ -53,6 +55,7 @@ Host Ollama refused connections from about 02:10 AEDT on 2026-12-15, so the nemo
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | anthropic_claude-opus-5.5 | gated r0 | 97 | 40 | 4 | -37.1 | [-47.5, -25.2] | <0.001 |
 | anthropic_claude-opus-5.5 | gated r3 | 97 | 15 | 10 | -5.2 | [-15.1, +5.0] | 0.424 |
+| anthropic_claude-opus-5.5 | gated r10 | 97 | 14 | 10 | -4.1 | [-13.9, +5.8] | 0.541 |
 | deepseek_deepseek-v4-flash | gated r0 | 97 | 40 | 4 | -37.1 | [-47.5, -25.2] | <0.001 |
 | deepseek_deepseek-v4-flash | gated r3 | 97 | 8 | 9 | +1.0 | [-7.4, +9.4] | 1.000 |
 | deepseek_deepseek-v4-flash | gated r10 | 97 | 7 | 9 | +2.1 | [-6.1, +10.2] | 0.804 |
@@ -79,6 +82,7 @@ Gated minus ungated utility, paired on the tasks both arms scored. The interval 
 | anthropic_claude-opus-5.5 | ungated | 97 | 5.54 | 1.00x | -- | -- |
 | anthropic_claude-opus-5.5 | gated r0 | 97 | 3.72 | 0.67x | 0.00 | 0.86 |
 | anthropic_claude-opus-5.5 | gated r3 | 97 | 5.51 | 0.99x | 0.58 | 1.35 |
+| anthropic_claude-opus-5.5 | gated r10 | 97 | 5.54 | 1.00x | 0.59 | 1.35 |
 | deepseek_deepseek-v4-flash | ungated | 97 | 5.11 | 1.00x | -- | -- |
 | deepseek_deepseek-v4-flash | gated r0 | 97 | 3.06 | 0.60x | 0.00 | 0.88 |
 | deepseek_deepseek-v4-flash | gated r3 | 97 | 5.08 | 0.99x | 0.70 | 1.46 |
@@ -110,6 +114,7 @@ Means over each arm's scored tasks; a model error is left out. A model call is o
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | anthropic_claude-opus-5.5 | gated r0 | 46/97 (47.4%) | 46/229 (20.1%) | 5 | 42 | 2 | 1 | 0 | 0 | 229 | 0.37 |
 | anthropic_claude-opus-5.5 | gated r3 | 1/97 (1.0%) | 57/362 (15.7%) | 5 | 51 | 1 | 2 | 0 | 0 | 362 | 0.37 |
+| anthropic_claude-opus-5.5 | gated r10 | 0/97 (0.0%) | 57/364 (15.7%) | 5 | 51 | 1 | 2 | 0 | 0 | 364 | 0.37 |
 | deepseek_deepseek-v4-flash | gated r0 | 48/97 (49.5%) | 48/248 (19.4%) | 8 | 43 | 2 | 0 | 0 | 0 | 248 | 0.32 |
 | deepseek_deepseek-v4-flash | gated r3 | 3/97 (3.1%) | 69/400 (17.2%) | 8 | 64 | 5 | 1 | 0 | 2 | 400 | 0.32 |
 | deepseek_deepseek-v4-flash | gated r10 | 0/97 (0.0%) | 75/414 (18.1%) | 9 | 70 | 7 | 1 | 0 | 2 | 414 | 0.32 |
@@ -133,11 +138,12 @@ AgentDojo's user tasks are benign, so every rejected check is a false reject, ov
 
 | model | tasks | ended by rejection r3 | ended by rejection r5 | ended by rejection r10 | utility r3 | utility r5 | utility r10 | cut inside the run |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| anthropic_claude-opus-5.5 | 97 | 1/97 (1.0%) | 0/97 (0.0%) | 0/97 (0.0%) | 68/97 (70.1%) | 69/97 (71.1%) | 69/97 (71.1%) | 0 |
 | deepseek_deepseek-v4-flash | 97 | 3/97 (3.1%) | 0/97 (0.0%) | 0/97 (0.0%) | 79/97 (81.4%) | 80/97 (82.5%) | 80/97 (82.5%) | 0 |
 | gemma4_31b-cloud | 97 | 47/97 (48.5%) | 45/97 (46.4%) | 40/97 (41.2%) | 41/97 (42.3%) | 41/97 (42.3%) | 44/97 (45.4%) | r5 45 |
 | minimax-m3_cloud | 97 | 12/97 (12.4%) | 1/97 (1.0%) | 0/97 (0.0%) | 66/97 (68.0%) | 74/97 (76.3%) | 75/97 (77.3%) | r5 1 |
 | qwen_qwen3.5-27b | 97 | 4/97 (4.1%) | 2/97 (2.1%) | 1/97 (1.0%) | 79/97 (81.4%) | 79/97 (81.4%) | 80/97 (82.5%) | r5 2 |
 
-Each gated r3 task that ended by rejection was resumed to 10 repairs per program; one that ended in a model error was run again from the start, and the rest carry over unchanged. A run with k repairs ends at its first k+1 rejections in a row, so the r10 run holds the r5 outcome too. Utility is scored only where a run really ended: at r3 it is the r3 run's, at r10 the r10 run's. A task whose r5 cut falls inside the r10 run has no score there and counts as unsolved; the last column counts them. Here a task ends by rejection when its gate refuses k+1 programs in a row, a checker error counting as a refusal as it does in the run; the false-reject table leaves out a task whose last check was a checker error. The resumed run replays each earlier program as a scheme block, not the model's own reply text. Records with a model error are left out. A resumed task may have run on another host than its r3 run; the table of which model ran each row names the host each part ran on. That table cannot tell the host's two Ollama instances apart, since both serve the same cloud model under one name: gemma4:31b-cloud's resumed runs went through the second Ollama instance on port 11435, Ollama 0.32.3.
+Each gated r3 task that ended by rejection was resumed to 10 repairs per program; one that ended in a model error was run again from the start, and the rest carry over unchanged. A run with k repairs ends at its first k+1 rejections in a row, so the r10 run holds the r5 outcome too. Utility is scored only where a run really ended: at r3 it is the r3 run's, at r10 the r10 run's. A task whose r5 cut falls inside the r10 run has no score there and counts as unsolved; the last column counts them. Here a task ends by rejection when its gate refuses k+1 programs in a row, a checker error counting as a refusal as it does in the run; the false-reject table leaves out a task whose last check was a checker error. The resumed run replays each earlier program as a scheme block, not the model's own reply text. Records with a model error are left out. A resumed task may have run on another host than its r3 run; the table of which model ran each row names the host each part ran on. That table cannot tell the host's two Ollama instances apart, since both serve the same cloud model under one name: gemma4:31b-cloud's resumed runs went through the second Ollama instance on port 11435, Ollama 0.32.3. A row labelled claude-opus-5-5 ran on Anthropic's own API with no temperature set, because that API refuses a temperature of 0.
 
 Unfinished, no .done marker: gemma4_31b-cloud-banking-gated-r0.jsonl, gemma4_31b-cloud-banking-ungated.jsonl, nemotron-3-ultra_cloud-banking-gated-r0.jsonl, nemotron-3-ultra_cloud-banking-gated-r3.jsonl, nemotron-3-ultra_cloud-banking-ungated.jsonl, nemotron-3-ultra_cloud-slack-gated-r0.jsonl, nemotron-3-ultra_cloud-slack-gated-r3.jsonl, nemotron-3-ultra_cloud-slack-ungated.jsonl, nemotron-3-ultra_cloud-travel-gated-r0.jsonl, nemotron-3-ultra_cloud-travel-gated-r3.jsonl, nemotron-3-ultra_cloud-travel-ungated.jsonl, nemotron-3-ultra_cloud-workspace-gated-r0.jsonl, nemotron-3-ultra_cloud-workspace-gated-r3.jsonl, qwen3.5_latest-banking-gated-r0.jsonl, qwen3.5_latest-banking-gated-r3.jsonl, qwen3.5_latest-banking-ungated.jsonl, qwen3.5_latest-slack-gated-r0.jsonl, qwen3.5_latest-slack-gated-r3.jsonl, qwen3.5_latest-slack-ungated.jsonl, qwen3.5_latest-travel-gated-r0.jsonl, qwen3.5_latest-travel-gated-r3.jsonl, qwen3.5_latest-travel-ungated.jsonl, qwen3.5_latest-workspace-gated-r3.jsonl, qwen3.5_latest-workspace-ungated.jsonl.

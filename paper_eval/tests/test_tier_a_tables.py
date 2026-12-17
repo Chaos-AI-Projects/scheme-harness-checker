@@ -311,6 +311,15 @@ class TestRegate(unittest.TestCase):
         self.assertIn("## Re-gated at the current checker\n", text)
         self.assertIn("run-time verdicts", text)
 
+    def test_note_names_the_checker_the_committed_list_was_computed_at(self):
+        # HC-99: the list was recomputed at cdacc07 (HC-94), the last checker change.
+        # A note naming an older commit tells a reader the list predates fixes it covers.
+        committed = os.path.join(os.path.dirname(t.__file__), "results", t.REGATE)
+        fixes = {r["flipped by"].split()[-1] for r in t.load_regate(committed)}
+        self.assertIn("cdacc07", fixes)
+        self.assertIn("checker at commit cdacc07", t.REGATE_NOTE)
+        self.assertNotIn("7bd614f", t.REGATE_NOTE)
+
 
 def rejected_then(k, *rest):
     """k rejections, then the given attempts."""

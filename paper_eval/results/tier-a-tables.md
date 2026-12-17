@@ -169,9 +169,23 @@ Repairs before the first accept. A never-accepted task spent all ten repairs.
 | humaneval-qwen3.5-latest.jsonl | HumanEval_136_largest_smallest_integers | 2 | rejected | accepted | HC-78 5c730d9 | P |
 | humaneval-qwen3.5-latest.jsonl | HumanEval_136_largest_smallest_integers | 3 | rejected | accepted | HC-78 5c730d9 | P |
 | humaneval-qwen3.5-latest.jsonl | HumanEval_158_find_max | 1 | rejected | accepted | HC-78 5c730d9 | F |
+| humaneval-anthropic-claude-opus-5.5.jsonl | HumanEval_109_move_one_ball | 0 | rejected | accepted | HC-94 cdacc07 | P |
+| humaneval-anthropic-claude-opus-5.5.jsonl | HumanEval_122_add_elements | 0 | rejected | accepted | HC-94 cdacc07 | P |
+| humaneval-anthropic-claude-opus-5.5.jsonl | HumanEval_148_bf | 1 | rejected | accepted | HC-94 cdacc07 | P |
+| humaneval-gemma4-31b-cloud.jsonl | HumanEval_47_median | 1 | rejected | accepted | HC-94 cdacc07 | P |
+| humaneval-gemma4-31b-cloud.jsonl | HumanEval_57_monotonic | 0 | rejected | accepted | HC-94 cdacc07 | P |
+| humaneval-gemma4-31b-cloud.jsonl | HumanEval_122_add_elements | 0 | rejected | accepted | HC-94 cdacc07 | P |
+| humaneval-gemma4-31b-cloud.jsonl | HumanEval_122_add_elements | 1 | rejected | accepted | HC-94 cdacc07 | P |
+| humaneval-gemma4-31b-cloud.jsonl | HumanEval_129_minPath | 3 | rejected | accepted | HC-94 cdacc07 | F |
+| humaneval-minimax-m3-cloud.jsonl | HumanEval_35_max_element | 1 | rejected | accepted | HC-94 cdacc07 | P |
+| humaneval-minimax-m3-cloud.jsonl | HumanEval_122_add_elements | 0 | rejected | accepted | HC-94 cdacc07 | P |
+| humaneval-minimax-m3-cloud.jsonl | HumanEval_135_can_arrange | 0 | rejected | accepted | HC-94 cdacc07 | P |
+| humaneval-minimax-m3-cloud.jsonl | HumanEval_152_compare | 1 | rejected | accepted | HC-94 cdacc07 | P |
+| humaneval-nemotron-3-ultra-cloud.jsonl | HumanEval_122_add_elements | 0 | rejected | accepted | HC-94 cdacc07 | P |
+| humaneval-nemotron-3-ultra-cloud.jsonl | HumanEval_122_add_elements | 2 | rejected | accepted | HC-94 cdacc07 | P |
 
-18 verdicts differ: rejected -> accepted 10, error -> rejected 5, accepted -> rejected 3.
+32 verdicts differ: rejected -> accepted 24, error -> rejected 5, accepted -> rejected 3.
 
-The tables above report run-time verdicts, the checker each run was gated by. A run stops at its first accept and each repair is prompted with that checker's violations, so re-gating committed attempts would invent dialogues that never ran. This list is every committed attempt whose verdict the checker at commit 7bd614f changes, and the card that changed it. The list is static, so a later checker fix needs it recomputed. Passed is the attempt's test result; an escape program has none.
+The tables above report run-time verdicts, the checker each run was gated by. A run stops at its first accept and each repair is prompted with that checker's violations, so re-gating committed attempts would invent dialogues that never ran. This list is every committed attempt whose verdict the checker at commit cdacc07 changes, and the card that changed it. The list is static, so a later checker fix needs it recomputed. Passed is the attempt's test result; an escape program has none.
 
 No .done marker, so a task ended in a model error or the run is unfinished: humaneval-gemma4-31b-cloud-r10.jsonl, humaneval-minimax-m3-cloud-r10.jsonl, humaneval-minimax-m3-cloud.jsonl, humaneval-qwen-qwen3.5-27b-r10.jsonl, humaneval-qwen-qwen3.5-27b.jsonl, humaneval-qwen3.5-latest.jsonl.

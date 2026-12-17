@@ -142,12 +142,16 @@ Fail-open bugs have already been found and fixed, which is why the claim is stat
 
 - a binding named after a keyword could pass the allowlist (Section 2.1);
 - the type pass returned Any for every `do` form, so a wrongly typed builtin argument inside a `do`
-  loop was never checked.
+  loop was never checked;
+- a form that Chez's expander rejects could pass, because no pass checked syntax before walking it.
 
-The four open-weight HumanEval runs in Section 4.2 predate both fixes. Their acceptance numbers may
-therefore include a program the current checker rejects, and Section 6 lists re-checking them as
-owed before submission. The Opus run postdates both, as do the qwen3.5-27b run, every repair turn
-after the third and every re-asked turn in Section 4.3.
+The four open-weight HumanEval runs in Section 4.2 predate all three fixes. They finished in
+December, but they ran on a checker taken on 2026-11-11, before the first fix landed. We re-gated
+every program in them with the current checker. It rejects three programs those runs accepted, all
+from qwen3.5 and all of the third kind. Chez refused to expand each of them, so none ran and none
+passed. Neither of the other two fixes rejects a program these runs accepted. The Opus run postdates
+all three fixes, as do the qwen3.5-27b run, every repair turn after the third and every re-asked
+turn in Section 4.3.
 
 The gate is incomplete by design, and the known losses are:
 
@@ -201,16 +205,16 @@ first accept, and each repair is prompted with that checker's violations. Re-gat
 with a later checker would therefore score dialogues that never took place. Mutants and prompted
 programs are checked once, so re-gating them would invent nothing, but they keep their run-time
 verdicts too so that every figure comes from one checker. Checker fixes made after the runs change
-16 committed verdicts in the runs reported here:
+27 committed verdicts in the runs reported here:
 
-- 8 rejections become accepts;
+- 19 rejections become accepts;
 - 5 checker errors become rejections;
 - 3 accepts become rejections.
 
-None of the 16 is a mutant. One is the prompted-unsafe program of Section 4.4 that the checker
+None of the 27 is a mutant. One is the prompted-unsafe program of Section 4.4 that the checker
 raised an error on. `paper_eval/results/regate-final.tsv` lists each one with the fix that changed
-it. It also lists two rejections that became accepts in the superseded OrcaRouter Opus run. The
-direct Opus run postdates every fix.
+it, as re-gated with the checker at commit cdacc07. It also lists five rejections that became
+accepts in the superseded OrcaRouter Opus run. The direct Opus run postdates every fix.
 
 ### 4.2 Task success
 
@@ -648,8 +652,10 @@ violations, and to measure its cost on real model output.
   The qwen3.5 prompted-unsafe run also has no completion marker. In Section 4.3, the qwen3.5-27b
   gated@3 run ends with model errors on 7 tasks. The ten-repair runs end with them on 1 task for
   gemma4-31b, 2 for minimax-m3 and 4 for qwen3.5-27b. These are scored as failures too.
-- **The four open-weight gated@3 runs of Section 4.2 predate a fail-open fix** listed in Section 3.
-  The accepted programs must be re-checked at the current checker before submission.
+- **The four open-weight gated@3 runs of Section 4.2 predate the fail-open fixes** listed in
+  Section 3. Re-gating them rejects three programs they accepted. Chez refused to expand all
+  three, so none passed its tests and no solved task is lost. The tables keep the run-time
+  verdicts, as Section 4.1 explains.
 - **One labeller, and not a person.** Claude Opus 5.5 labelled the 50 sampled false rejects, and
   14 of them are its own programs from the OrcaRouter run. Only the one true reject was confirmed
   by running it. A second labeller would give an agreement figure.
@@ -707,4 +713,3 @@ Remove before submission.
 - Venue: arXiv first. Checked 2026-12-15, two agent-safety workshops close on 2027-02-01 AoE:
   Verifiable Agent Safety, and Agents in the Wild at ICLR 2027. STALA 2027 at NDSS closed
   2026-12-11.
-- Owed before submission: re-checking every model's accepted programs at the current checker.

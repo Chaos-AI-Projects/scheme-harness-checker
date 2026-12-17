@@ -262,7 +262,7 @@ REGATE_NOTE = (
     "The tables above report run-time verdicts, the checker each run was gated by. A run"
     " stops at its first accept and each repair is prompted with that checker's violations,"
     " so re-gating committed attempts would invent dialogues that never ran. This list is"
-    " every committed attempt whose verdict the checker at commit 7bd614f changes, and the"
+    " every committed attempt whose verdict the checker at commit cdacc07 changes, and the"
     " card that changed it. The list is static, so a later checker fix needs it recomputed."
     " Passed is the attempt's test result; an escape program has none.")
 

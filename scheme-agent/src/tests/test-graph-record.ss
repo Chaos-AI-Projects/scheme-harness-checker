@@ -1,0 +1,306 @@
+;; test-graph-record.ss
+;; The agent loop records every step in the
+;; graph memory as it happens. Inputs, reasoning, tool calls, tool
+;; results and replies each become a node, joined by triggered_by,
+;; result_of and related edges. No Ollama required: embed-server.py fakes
+;; /v1/messages and answers from a script the test posts. Needs python3.
+
+(import (chezscheme)
+        (scheme-agent agent-loop)
+        (scheme-agent graph-store)
+        (scheme-agent graph-record)
+        (scheme-agent llm-client)
+        (scheme-agent tool-registry)
+        (scheme-agent http)
+        (scheme-agent sqlite)
+        (chaos json)
+        (tests test-utils))
+
+(define tests-dir
+  (let ((dir (path-parent (car (command-line)))))
+    (if (string=? dir "") "." dir)))
+
+;; embed-server.py exits when its stdin closes, so the test holds
+;; the write end open and the kernel closes it when this process dies.
+;; The close-port at the end both stops the server and keeps this variable
+;; read: a program drops a variable it never reads, and the collector then
+;; closes the port, which stops the server mid-test.
+(define server-stdin #f)
+
+(define (start-server)
+  (let-values (((to-stdin from-stdout from-stderr pid)
+                (open-process-ports (string-append "exec python3 " tests-dir "/embed-server.py")
+                                    (buffer-mode line)
+                                    (make-transcoder (utf-8-codec)))))
+    (set! server-stdin to-stdin)
+    (string-append "http://127.0.0.1:" (get-line from-stdout))))
+
+(define (remove-db path)
+  (for-each (lambda (p) (when (file-exists? p) (delete-file p)))
+            (list path (string-append path "-wal") (string-append path "-shm"))))
+
+(define (script! base replies)
+  (http-post (string-append base "/script") '() replies))
+
+(define (kinds g)
+  (map (lambda (r) (vector-ref r 0))
+       (sqlite-query (graph-store-db g) "SELECT kind FROM node ORDER BY node_id" '())))
+
+(define (bodies g)
+  (map (lambda (r) (vector-ref r 0))
+       (sqlite-query (graph-store-db g) "SELECT body FROM node ORDER BY node_id" '())))
+
+;; Edges other than follows, as (src dst kind), in a fixed order.
+(define (edges g)
+  (map (lambda (r) (list (vector-ref r 0) (vector-ref r 1) (vector-ref r 2)))
+       (sqlite-query (graph-store-db g)
+         "SELECT src, dst, kind FROM edge WHERE kind <> 'follows' ORDER BY src, dst, kind" '())))
+
+(define (close? a b) (< (abs (- a b)) 1e-9))
+
+(define path "/tmp/scheme-agent-graph-record-test.db")
+
+(display "=== scheme-agent graph recording tests ===\n\n")
+
+;; ---------------------------------------------------------------------------
+(display "Test 1: an input is linked to its best earlier inputs, by rank\n")
+(remove-db path)
+(let* ((g (make-graph-store path))
+       (a (graph-store-add-node! g "input" "staging port staging port staging"))
+       (r (graph-store-add-node! g "reply" "staging port staging port staging port"))
+       (b (graph-store-add-node! g "input" "the staging port"))
+       (c (graph-store-add-node! g "input" "staging"))
+       (d (graph-store-add-node! g "input" "port number"))
+       (e (graph-store-add-node! g "input" "lunch"))
+       ;; The ranking the recorder sees: the search runs before the node is written.
+       (ranked (map car (graph-store-search g "staging port" 3 "input")))
+       (new (graph-record-input! g "staging port")))
+  (assert-equal "the input is a node of kind input" (graph-node-kind (graph-store-get g new)) "input")
+  (assert-equal "its body is the text" (graph-node-body (graph-store-get g new)) "staging port")
+  (let ((related (map cadr (filter (lambda (x) (and (= (car x) new) (string=? (caddr x) "related")))
+                                   (edges g)))))
+    (assert-equal "the limit is three" graph-related-limit 3)
+    (assert-equal "three related edges, though four inputs match" (length related) 3)
+    (assert-true "never to a reply" (not (memv r related)))
+    (assert-true "never to a non-match" (not (memv e related)))
+    (assert-true "never to itself" (not (memv new related))))
+  (let ((hits (graph-store-search g "staging port" 3 "input")))
+    (assert-equal "k of 0 finds nothing" (graph-store-search g "staging" 0 "input") '())
+    (assert-equal "a negative k finds nothing" (graph-store-search g "staging" -1 "input") '())
+    (assert-true "search by kind returns only inputs"
+                 (for-all (lambda (h) (string=? "input" (graph-node-kind (graph-store-get g (car h)))))
+                          hits))
+    (begin
+      (assert-true "rank 1 weighs 1"
+                   (close? 1.0 (graph-store-edge-weight g new (car ranked) "related")))
+      (assert-true "rank 2 weighs 1/2"
+                   (close? 0.5 (graph-store-edge-weight g new (cadr ranked) "related")))
+      (assert-true "rank 3 weighs 1/3"
+                   (close? (/ 1.0 3) (graph-store-edge-weight g new (caddr ranked) "related"))))))
+
+(display "\nTest 1b: related edges follow topic words, not phrasing\n")
+(let* ((g (make-graph-store ":memory:"))
+       (a (graph-record-input! g "I'm looking for help with the tulips, please"))
+       (b (graph-record-input! g "I'm looking for help with the invoices, please"))
+       (c (graph-record-input! g "what about the tulips?"))
+       (d (graph-record-input! g "what is it for?")))
+  (assert-equal "shared phrasing makes no edge" (graph-store-edge-weight g b a "related") #f)
+  (assert-true "a shared topic does" (graph-store-edge-weight g c a "related"))
+  (assert-equal "and only to its topic" (graph-store-edge-weight g c b "related") #f)
+  (assert-equal "an input of function words alone gets none"
+                (map (lambda (x) (graph-store-edge-weight g d x "related")) (list a b c))
+                '(#f #f #f)))
+
+(display "\nTest 2: a first input, or one with no words, gets no related edge\n")
+(remove-db path)
+(let* ((g (make-graph-store path))
+       (a (graph-record-input! g "hello there"))
+       (b (graph-record-input! g "   ")))
+  (assert-equal "two nodes" (graph-store-count g) 2)
+  (assert-equal "no edges but follows" (edges g) '()))
+
+;; ---------------------------------------------------------------------------
+(define base (start-server))
+
+(define tool-use-reply
+  (string-append
+   "[{\"content\": ["
+   "{\"type\": \"thinking\", \"thinking\": \"Need the port.\"},"
+   "{\"type\": \"text\", \"text\": \"Checking both.\"},"
+   "{\"type\": \"tool_use\", \"id\": \"tu1\", \"name\": \"lookup\", \"input\": {\"key\": \"port\"}},"
+   "{\"type\": \"tool_use\", \"id\": \"tu2\", \"name\": \"boom\", \"input\": {}}"
+   "], \"stop_reason\": \"tool_use\"},"
+   "{\"content\": [{\"type\": \"text\", \"text\": \"It is 6543.\"}], \"stop_reason\": \"end_turn\"}]"))
+
+(define tools
+  (list (make-tool "lookup" "look up" (vector (cons "type" "object"))
+                   (lambda (input) "port=6543"))
+        (make-tool "boom" "fails" (vector (cons "type" "object"))
+                   (lambda (input) (error 'boom "no such thing")))))
+
+(display "\nTest 3: agent-run records input, reasoning, calls, results and reply in order\n")
+(remove-db path)
+(let* ((g (make-graph-store path))
+       (client (make-llm-client "fake" base "dummy" 0))
+       (agent (make-agent client "prompt" tools 5 g)))
+  (script! base tool-use-reply)
+  (let ((text (agent-run agent "which port?")))
+    (assert-equal "the reply text is returned" text "It is 6543."))
+  (assert-equal "node kinds in order" (kinds g)
+                '("input" "reasoning" "tool_call" "tool_call" "tool_result" "tool_result" "reply"))
+  (let ((b (bodies g)))
+    (assert-equal "input body is the user's words" (list-ref b 0) "which port?")
+    (assert-equal "reasoning holds thinking then text" (list-ref b 1) "Need the port.\n\nChecking both.")
+    (assert-equal "first call names its tool and input" (list-ref b 2) "lookup {\"key\": \"port\"}")
+    (assert-equal "second call" (list-ref b 3) "boom {}")
+    (assert-equal "first result is the tool output" (list-ref b 4) "port=6543")
+    (assert-equal "a failed tool's result is its error" (list-ref b 5) "Error: no such thing")
+    (assert-equal "reply body" (list-ref b 6) "It is 6543."))
+  ;; Ids are 1..7 in a fresh store.
+  (assert-equal "edges" (edges g)
+                '((3 1 "triggered_by") (3 2 "triggered_by")
+                  (4 1 "triggered_by") (4 2 "triggered_by")
+                  (5 3 "result_of") (6 4 "result_of")
+                  (7 1 "result_of")))
+  (assert-equal "follows chain runs through every node"
+                (map (lambda (r) (list (vector-ref r 0) (vector-ref r 1)))
+                     (sqlite-query (graph-store-db g)
+                       "SELECT src, dst FROM edge WHERE kind = 'follows' ORDER BY src" '()))
+                '((2 1) (3 2) (4 3) (5 4) (6 5) (7 6))))
+
+(display "\nTest 4: a tool call with no reasoning has one triggered_by edge\n")
+(remove-db path)
+(let* ((g (make-graph-store path))
+       (client (make-llm-client "fake" base "dummy" 0))
+       (agent (make-agent client "prompt" tools 5 g)))
+  (script! base (string-append
+                 "[{\"content\": [{\"type\": \"tool_use\", \"id\": \"t\", \"name\": \"lookup\", \"input\": {}}],"
+                 " \"stop_reason\": \"tool_use\"}]"))
+  (agent-run agent "port?")
+  (assert-equal "no reasoning node" (kinds g) '("input" "tool_call" "tool_result" "reply"))
+  (assert-equal "the reply is the server's default" (list-ref (bodies g) 3) "ok")
+  (assert-equal "edges" (edges g)
+                '((2 1 "triggered_by") (3 2 "result_of") (4 1 "result_of"))))
+
+(display "\nTest 5: agent-run-with-history records the input it is given, not the augmented message\n")
+(remove-db path)
+(let* ((g (make-graph-store path))
+       (client (make-llm-client "fake" base "dummy" 0))
+       (agent (make-agent client "prompt" '() 5 g)))
+  (script! base "[]")
+  (let-values (((text msgs)
+                (agent-run-with-history
+                 agent (list (make-message "user" "Context block\n\nwhich port?")) "which port?")))
+    (assert-equal "text" text "ok")
+    (assert-equal "messages grow by the reply" (length msgs) 2))
+  (assert-equal "input and reply" (kinds g) '("input" "reply"))
+  (assert-equal "input body" (car (bodies g)) "which port?"))
+
+(display "\nTest 6: without an input argument, the last user message is the input\n")
+(remove-db path)
+(let* ((g (make-graph-store path))
+       (client (make-llm-client "fake" base "dummy" 0))
+       (agent (make-agent client "prompt" '() 5 g)))
+  (script! base "[]")
+  (agent-run-with-history agent (list (make-message "user" "hi")))
+  (assert-equal "input body" (car (bodies g)) "hi"))
+
+(display "\nTest 7: a turn that runs out of iterations records no reply\n")
+(remove-db path)
+(let* ((g (make-graph-store path))
+       (client (make-llm-client "fake" base "dummy" 0))
+       (agent (make-agent client "prompt" tools 1 g)))
+  (script! base (string-append
+                 "[{\"content\": [{\"type\": \"text\", \"text\": \"Looking.\"},"
+                 " {\"type\": \"tool_use\", \"id\": \"t\", \"name\": \"lookup\", \"input\": {}}],"
+                 " \"stop_reason\": \"tool_use\"}]"))
+  (assert-equal "returns the text so far" (agent-run agent "port?") "Looking.")
+  (assert-equal "no reply node" (kinds g) '("input" "reasoning" "tool_call" "tool_result")))
+
+(display "\nTest 8: four calls in one message are written in the model's order\n")
+(remove-db path)
+(let* ((g (make-graph-store path))
+       (client (make-llm-client "fake" base "dummy" 0))
+       (agent (make-agent client "prompt" tools 5 g)))
+  (script! base (string-append
+                 "[{\"content\": ["
+                 "{\"type\": \"tool_use\", \"id\": \"a\", \"name\": \"lookup\", \"input\": {\"n\": 1}},"
+                 "{\"type\": \"tool_use\", \"id\": \"b\", \"name\": \"lookup\", \"input\": {\"n\": 2}},"
+                 "{\"type\": \"tool_use\", \"id\": \"c\", \"name\": \"lookup\", \"input\": {\"n\": 3}},"
+                 "{\"type\": \"tool_use\", \"id\": \"d\", \"name\": \"boom\", \"input\": {\"n\": 4}}"
+                 "], \"stop_reason\": \"tool_use\"}]"))
+  (agent-run agent "port?")
+  (assert-equal "calls in order" (list-tail (bodies g) 1)
+                '("lookup {\"n\": 1}" "lookup {\"n\": 2}" "lookup {\"n\": 3}" "boom {\"n\": 4}"
+                  "port=6543" "port=6543" "port=6543" "Error: no such thing" "ok"))
+  (assert-equal "each result joins its own call" (filter (lambda (e) (string=? (caddr e) "result_of")) (edges g))
+                '((6 2 "result_of") (7 3 "result_of") (8 4 "result_of") (9 5 "result_of") (10 1 "result_of"))))
+
+(display "\nTest 9: two tool rounds, then an unknown stop reason, end in a reply\n")
+(remove-db path)
+(let* ((g (make-graph-store path))
+       (client (make-llm-client "fake" base "dummy" 0))
+       (agent (make-agent client "prompt" tools 5 g)))
+  (script! base (string-append
+                 "[{\"content\": [{\"type\": \"tool_use\", \"id\": \"x\", \"name\": \"lookup\", \"input\": {}}],"
+                 " \"stop_reason\": \"tool_use\"},"
+                 " {\"content\": [{\"type\": \"text\", \"text\": \"Again.\"},"
+                 " {\"type\": \"tool_use\", \"id\": \"y\", \"name\": \"lookup\", \"input\": {}}],"
+                 " \"stop_reason\": \"tool_use\"},"
+                 " {\"content\": [{\"type\": \"text\", \"text\": \"Cut.\"}], \"stop_reason\": \"max_tokens\"}]"))
+  (assert-equal "returns the last text" (agent-run agent "port?") "Cut.")
+  (assert-equal "kinds" (kinds g)
+                '("input" "tool_call" "tool_result" "reasoning" "tool_call" "tool_result" "reply"))
+  (assert-equal "edges" (edges g)
+                '((2 1 "triggered_by") (3 2 "result_of") (5 1 "triggered_by") (5 4 "triggered_by")
+                  (6 5 "result_of") (7 1 "result_of"))))
+
+(display "\nTest 9b: one tool round then a reply fits max-iterations 2\n")
+(remove-db path)
+(let* ((g (make-graph-store path))
+       (client (make-llm-client "fake" base "dummy" 0))
+       (agent (make-agent client "prompt" tools 2 g)))
+  (script! base (string-append
+                 "[{\"content\": [{\"type\": \"tool_use\", \"id\": \"x\", \"name\": \"lookup\", \"input\": {}}],"
+                 " \"stop_reason\": \"tool_use\"},"
+                 " {\"content\": [{\"type\": \"text\", \"text\": \"Done.\"}], \"stop_reason\": \"end_turn\"}]"))
+  (assert-equal "the reply is reached" (agent-run agent "port?") "Done.")
+  (assert-equal "kinds" (kinds g) '("input" "tool_call" "tool_result" "reply")))
+
+(display "\nTest 9c: a reply with no stop reason ends the turn\n")
+(remove-db path)
+(let* ((g (make-graph-store path))
+       (client (make-llm-client "fake" base "dummy" 0))
+       (agent (make-agent client "prompt" tools 5 g)))
+  (script! base "[{\"content\": [{\"type\": \"text\", \"text\": \"Plain.\"}], \"stop_reason\": null}]")
+  (assert-equal "text returned" (agent-run agent "hi") "Plain.")
+  (assert-equal "kinds" (kinds g) '("input" "reply")))
+
+(display "\nTest 10: results recorded directly\n")
+(remove-db path)
+(let* ((g (make-graph-store path))
+       (in (graph-record-input! g "q"))
+       (calls (list (cons "k" in))))
+  (graph-record-results! g calls
+    (list (vector (cons "type" "tool_result") (cons "tool_use_id" "k")
+                  (cons "content" (list (vector (cons "type" "text") (cons "text" "hi")))))
+          (vector (cons "type" "tool_result") (cons "tool_use_id" "gone") (cons "content" "orphan"))))
+  (assert-equal "non-string content is stored as JSON" (cadr (bodies g))
+                "[{\"type\": \"text\", \"text\": \"hi\"}]")
+  (assert-equal "an unknown call id is written without an edge" (caddr (bodies g)) "orphan")
+  (assert-equal "only the known result has an edge" (edges g) '((2 1 "result_of"))))
+
+(display "\nTest 11: an agent without a graph store writes nothing\n")
+(remove-db path)
+(let* ((g (make-graph-store path))
+       (client (make-llm-client "fake" base "dummy" 0))
+       (agent (make-agent client "prompt" '() 5)))
+  (script! base "[]")
+  (assert-equal "agent-graph-store is #f" (agent-graph-store agent) #f)
+  (assert-equal "reply" (agent-run agent "hi") "ok")
+  (assert-equal "the store stays empty" (graph-store-count g) 0))
+
+(http-post (string-append base "/shutdown") '() "")
+(close-port server-stdin)
+(remove-db path)
+(test-exit)

@@ -1,2 +1,6 @@
 node_modules/
 ts/dist/
+__pycache__/
+
+# The LongMemEval_S download
+scheme-agent/compare/data/

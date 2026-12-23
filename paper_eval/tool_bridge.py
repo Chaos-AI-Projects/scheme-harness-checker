@@ -33,7 +33,7 @@ from paper_eval import tier_a
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 BRIDGE = os.path.join(_HERE, "bridge.ss")
-SCHEME_AGENT_SRC = os.path.join(tier_a._CHECKER_DIR, os.pardir, "scheme-agent", "src")
+SCHEME_AGENT_SRC = os.path.join(tier_a._CHECKER_DIR, "scheme-agent", "src")
 RUN_TIMEOUT = 30
 # Longest protocol line read from the child; a bigger one ends the run.
 MAX_LINE = 1 << 20

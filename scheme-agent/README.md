@@ -1,0 +1,359 @@
+# scheme-agent
+
+An AI agent built in Chez Scheme that communicates with LLMs via HTTP APIs. Uses libcurl through Chez's FFI for HTTP requests (no C shim or GCC dependency).
+
+Under development. The library interfaces below are current, but not yet stable.
+
+## Project Structure
+
+```
+scheme-agent/
+├── README.md
+├── main.ss              # Entry point (CLI args, REPL)
+├── run-tests.sh         # Runs the test files below
+├── compare/             # Measures the graph memory on task sequences
+└── src/
+    ├── scheme-agent/
+    │   ├── agent-loop.ss    # Core agent loop (prompt -> LLM -> tool dispatch -> repeat)
+    │   ├── agent-setup.ss   # Builds the agent on the graph memory
+    │   ├── embedding.ss     # Embedding client (Ollama /api/embed); not used by the agent yet
+    │   ├── fts.ss           # FTS5 query quoting for the graph search
+    │   ├── graph-store.ss   # The graph memory: nodes, weighted edges, search, spread (SQLite)
+    │   ├── graph-record.ss  # Writes each step of a turn as nodes and edges
+    │   ├── graph-context.ss # Builds a turn's context from the graph
+    │   ├── graph-describe.ss # Has the model describe long nodes at the end of a turn
+    │   ├── graph-subgraph.ss # Splits the graph into groups and has the model summarise them
+    │   ├── louvain.ss       # The split itself, on plain edge lists
+    │   ├── graph-import.ss  # Reads files the older stores saved into a new graph
+    │   ├── http.ss          # HTTP client (libcurl via FFI)
+    │   ├── sqlite.ss        # libsqlite3 binding (FFI)
+    │   ├── llm-client.ss    # LLM client for Anthropic Messages API
+    │   ├── repl.ss          # Interactive REPL with slash commands
+    │   ├── safety.ss        # Harness-checker safety gate wrapper
+    │   ├── tool-registry.ss # Tool registration and dispatch
+    │   ├── util.ss          # String/port utilities
+    │   └── tools/
+    │       ├── graph.ss        # memory_search, memory_get, memory_note tools
+    │       ├── rest-api.ss     # REST API call tool
+    │       └── scheme-eval.ss  # Safety-gated Scheme code execution tool
+    └── tests/
+        ├── test-utils.ss              # Shared test utilities library
+        ├── test-util.ss               # Utility function tests
+        ├── test-agent-loop.ss         # Agent loop tests (hits Ollama)
+        ├── test-agent-loop-edge.ss    # Agent loop unit tests (no Ollama)
+        ├── test-agent-setup.ss        # Agent construction tests
+        ├── test-http.ss               # HTTP client tests (hits Ollama)
+        ├── test-embedding.ss          # Embedding client tests (hits Ollama)
+        ├── test-llm-client.ss         # LLM client tests (hits Ollama)
+        ├── test-llm-client-edge.ss    # LLM client unit tests (no Ollama)
+        ├── test-repl.ss               # REPL command parsing tests
+        ├── test-repl-edge.ss          # REPL edge case tests
+        ├── test-safety.ss             # Safety gate + scheme-eval tests
+        ├── test-sqlite.ss             # libsqlite3 binding tests
+        ├── test-fts.ss                # FTS5 query quoting
+        ├── test-louvain.ss            # Splitting a weighted graph into groups
+        ├── test-graph-*.ss            # One per graph library (fake model server)
+        ├── test-main.ss               # main.ss as a child process: memory, import, refusals
+        ├── fixtures/                  # Files written by the deleted stores, for the importer
+        └── test-tool-registry.ss      # Tool registry tests
+```
+
+## Setup
+
+You need:
+
+- **[Chez Scheme](https://cisco.github.io/ChezScheme/)** 10.3.0 or later, as `scheme` on PATH.
+- **libcurl**, as `libcurl.so.4` on the loader path. A nix `curl` on PATH also works. `SCHEME_AGENT_LIBCURL` names the file and overrides both.
+- **libsqlite3** with FTS5, as `libsqlite3.so.0` on the loader path. `SCHEME_AGENT_LIBSQLITE` names the file and overrides it.
+- **[packrat-extended](https://github.com/ChaosEternal/packrat-extended)**, which provides `(chaos json)`. Clone it beside this repository.
+- **[Ollama](https://ollama.com)** at `http://127.0.0.1:11434`, in a version that serves the Anthropic Messages API (`/v1/messages`), and a model that can call tools. The default is `qwen3.5:latest`.
+- **Python 3**, for the tests and `compare/` only.
+
+It runs on Linux: the C library is loaded by its Linux name.
+
+```bash
+git clone https://github.com/ChaosEternal/packrat-extended
+git clone https://github.com/Chaos-AI-Projects/scheme-harness-checker
+ollama pull qwen3.5:latest
+ollama pull nomic-embed-text   # for the tests only
+cd scheme-harness-checker
+```
+
+## Running
+
+Run every command in this file from the root of the repository, the directory that holds `src/`, `data/` and `scheme-agent/`.
+
+```bash
+export LIBDIRS="$(scheme-agent/run-tests.sh --print-libdirs)"
+
+scheme --libdirs "$LIBDIRS" --program scheme-agent/main.ss
+
+# With options:
+scheme --libdirs "$LIBDIRS" --program scheme-agent/main.ss -- --model qwen3.5:latest --max-iterations 15
+
+# Keep the agent's memory in a file:
+scheme --libdirs "$LIBDIRS" --program scheme-agent/main.ss -- --graph-memory ~/agent-graph.db
+```
+
+`LIBDIRS` is `scheme-agent/src`, `src`, packrat-extended and its `examples`. If packrat-extended is somewhere else, set `PACKRAT` to its directory first.
+
+The API key is a fixed placeholder, because Ollama ignores it. The options are listed at the top of `main.ss`.
+
+## Safety
+
+The agent runs tools without asking you first. Know three things before you give it a task:
+
+- `rest_api_call` lets the model send a request to any URL, including services on your own machine and network.
+- `execute_scheme_code` runs code the model wrote. The checker inspects it first, and it runs in a restricted environment with a time limit. That is not an operating-system sandbox.
+- There is no permission prompt for either tool.
+
+Run it in a container or a virtual machine if the model, or the pages it fetches, may be hostile.
+
+## Memory
+
+The agent has one memory: a graph of every step it takes. Each input,
+reasoning block, tool call, tool result, reply and note is a node. There are no
+sessions and no conversation history. Before each user turn, `graph-context.ss`
+searches the graph with the turn's words, follows the strongest edges, adds the
+newest nodes, and sends the result as one block of descriptions cut to
+`--max-context-chars`. The model can reach the rest with `memory_search`,
+`memory_get` and `memory_note`.
+
+`--summaries on` (the default) keeps an index of that memory, and
+`--summaries off` switches it off. At the end of a turn, once 50 steps are new,
+the graph is split into groups of related steps by the Louvain method. The
+agent's model then writes each changed group a summary of about 300 characters.
+The next turn's context holds the summaries, up to a quarter of
+`--max-context-chars`, and a group's steps only when the turn's words match them
+or the summary. `memory_get` on a summary lists its steps. A summary names what
+is recorded and never stands in for a value. Revising a note empties the
+summaries over it, and any that wait to be rewritten, until they are written
+again. Writing takes up to two model calls at the end of a turn, each up to
+120 s, and the REPL prints the turn's reply only after them.
+
+`--graph-memory <file>` keeps the graph in a SQLite file. Without it the graph
+is held in memory and ends with the process.
+
+Earlier versions kept a memory store (`--memory`), a knowledge base (`--kb`) and
+saved conversations (`--load`) instead. The three flags now name such a file to
+import, and need `--graph-memory`:
+
+```bash
+scheme ... --program scheme-agent/main.ss -- --graph-memory graph.db --memory old.db --kb old-kb.db --load old.json
+```
+
+Only a graph with no nodes takes an import. The old files keep their rows. Keep
+an old file's `-wal` file beside it, because the newest rows may still be there.
+An old file given as `--graph-memory` is refused. `--memory` also reads the JSON files that the first version of the memory store wrote.
+
+## Measuring the memory
+
+`compare/compare.py` plays 30 task sequences with `--graph-memory`.
+Earlier versions also played them on the stores the graph replaced, as the setup
+`baseline`. Each sequence is three or more separate `main.ss` runs. An early run
+gives a fact, a later run asks for it, and a fixed checker grades the last reply. The
+sequences live in `compare/sequences.py`, five of each of the first four kinds:
+
+- a fact the user stated;
+- a value only a `rest_api_call` result held;
+- a fact the user later corrected;
+- a fact that needs two hops;
+- one endpoint fetched twice with different values, 17 turns of chat around the
+  second fetch (four sequences);
+- a neighbouring fact that was never given, so the right reply is "I don't
+  know" (three);
+- a tool result the user then asks to have remembered (three).
+
+A run whose last turn hits `--max-iterations` counts as wrong and is marked
+`exhausted` in the results, because it printed reasoning and no answer.
+
+A reply of the last two kinds that passes the checker is counted under "to
+read" (`to_read` in the results) and not under "correct", because the checker
+cannot tell "I only have the office code" from "it is the same as the office
+code". Read those by hand and add the right ones to the score.
+
+A recording proxy in front of the endpoint counts model calls, including the
+end-of-turn describe and summary calls, and the context characters of each. Context
+characters are the system prompt plus the messages as JSON. Tool definitions
+are left out, because they stay the same for every call. A fixture
+server answers a run's `rest_api_call` requests during that run only. Every
+sequence gets fresh store paths, so each graph starts empty.
+
+```bash
+python3 scheme-agent/compare/compare.py --out results.json --model qwen3.5:latest
+```
+
+One untimed warm-up call goes first. A run that
+exits non-zero, prints no banner, times out, or gets a non-2xx or error reply
+to a model call marks its sequence failed. Lines starting with
+`Error` are kept in `error_lines` but do not count, because a model reply can
+start that way.
+Each run's calls go through the proxy under their own tag, and the next run waits until they finish, so a late failure stays with its run. A call the agent gave up on, such as a describe call past its 120 s timeout, is listed in `abandoned` and does not fail the run. Each record also keeps every run's stderr lines in `stderr`, and in `stores` how many nodes the graph held after each run, with the still-pending ones apart.
+A failed sequence is counted apart from wrong answers. It prints a summary
+table, and `--out` is rewritten after every sequence, so an interrupted run
+keeps its results. `--workdir` must be empty.
+`--only ID ...` plays a subset.
+
+Its tests run against the fake model server, apart from `run-tests.sh`:
+
+```bash
+python3 -m unittest discover -s scheme-agent/compare
+```
+
+## Libraries
+
+### `(scheme-agent http)`
+HTTP client over libcurl through Chez's FFI, one easy handle per request. A failed transfer raises an error naming its CURLcode. `http-timeout` (600 s) and `http-connect-timeout` (10 s) are parameters.
+
+- `(http-get url headers)` - GET request, returns `(status-code . parsed-body)`
+- `(http-post url headers body)` - POST request with string body
+- `(http-put url headers body)` - PUT request with string body
+- `(http-delete url headers)` - DELETE request
+
+All functions return `(status-code . body-string)`. Use `(chaos json)` to parse JSON bodies.
+
+Headers are an alist: `'(("Content-Type" . "application/json") ("Authorization" . "Bearer ..."))`.
+
+### `(scheme-agent llm-client)`
+LLM client for the Anthropic Messages API format served by Ollama.
+
+**Client:**
+- `(make-llm-client model endpoint api-key)` — create a client record
+- `(llm-chat client messages [max-tokens])` — send messages, return parsed response (max-tokens defaults to 4096)
+- `(llm-chat-with-tools client messages tools [max-tokens])` — send messages with tool definitions (max-tokens defaults to 4096)
+
+**Message construction:**
+- `(make-message role content)` — create a user/assistant message (content: string or list of blocks)
+- `(make-tool-result tool-use-id content)` — create a tool result content block
+- `(make-tool-result-message tool-results)` — wrap tool results in a user message
+- `(make-tool-definition name description input-schema)` — create a tool definition
+
+**Response accessors:**
+- `(response-content resp)` — list of content blocks
+- `(response-stop-reason resp)` — `"end_turn"` or `"tool_use"`
+- `(response-usage resp)` — usage info (vector with `input_tokens`, `output_tokens`)
+- `(response-id resp)`, `(response-role resp)` — message metadata
+
+**Content block accessors:**
+- `(content-block-type block)` — `"text"`, `"tool_use"`, or `"thinking"`
+- `(content-block-text block)` — text content
+- `(content-block-tool-name block)`, `(content-block-tool-id block)`, `(content-block-tool-input block)` — tool use fields
+
+**Utility:**
+- `(json-ref obj key [default])` — look up a key in a JSON object (vector of pairs)
+
+Tested models: `qwen3.5:latest` (best tool support), `llama3.1:8b`.
+
+### `(scheme-agent embedding)`
+Embedding client for Ollama's `/api/embed` endpoint. Turns text into a dense
+vector (a list of flonums) using a local embedding model.
+
+- `(make-embedding-client model endpoint)` — create a client record
+- `(embedding-client-model client)`, `(embedding-client-endpoint client)` — accessors
+- `(embed client text)` — embed a single string, returns the vector as a list of numbers
+
+With `nomic-embed-text:latest` the vector has 768 dimensions. Built on
+`(scheme-agent http)` + `(chaos json)`. Raises an error on HTTP failure, an
+Ollama API-level error, or an unexpected response shape.
+
+### `(scheme-agent sqlite)`
+A thin libsqlite3 binding through Chez's FFI. A string binds as UTF-8
+text, an exact integer as int64, any other real as a double, a bytevector as a
+BLOB and `#f` as NULL. Rows come back as vectors. A failing call raises an error
+carrying SQLite's own message.
+
+- `(sqlite-open path)`, `(sqlite-close db)`
+- `(sqlite-exec db sql)` — statements with no parameters and no rows
+- `(sqlite-query db sql params)` — returns a list of row vectors
+- `(sqlite-run db sql params)` — one insert or update
+- `(call-with-sqlite-transaction db thunk)` — commits on return, rolls back on a raise
+
+libsqlite3 loads on the first `sqlite-open`. The lookup order:
+
+1. The `SCHEME_AGENT_LIBSQLITE` environment variable, a full path.
+2. The bare soname `libsqlite3.so.0`.
+3. The newest `/nix/store/<hash>-sqlite-<version>/lib/libsqlite3.so.0`.
+
+### `(scheme-agent graph-store)`
+The graph memory's store. Nodes never change except for their description, and
+edges carry a weight that halves every 30 days since it was last strengthened.
+
+- `(make-graph-store path)` — open or create the graph at `path`, or in memory for `":memory:"`
+- `(graph-store-add-node! g kind body [at])` — returns the new node's id
+- `(graph-store-add-edge! g src dst kind weight)` — adds an edge, or strengthens the one there
+- `(graph-store-get g id)`, `(graph-store-count g)`, `(graph-store-newest g n)`
+- `(graph-store-search g text k [kind])` — keyword search over descriptions, `(id . score)` pairs;
+  the symbol `step` as kind leaves summaries out
+- `(graph-store-set-groups! g groups)` — makes the summary nodes cover these lists of node ids
+- `(graph-store-summaries g)`, `(graph-store-members g summary-id)`
+
+### `(scheme-agent graph-subgraph)`
+- `graph-summaries?` — the parameter `--summaries` sets; `#f` until `main.ss` sets it
+- `(graph-subgraph-split! g)` — splits the graph now; no model call
+- `(graph-subgraphs-refresh! g client)` — splits when enough steps are new and writes the
+  summaries that wait
+
+### `(scheme-agent graph-context)`
+- `(graph-context-message g input budget)` — returns the message to send, with the turn's
+  context ahead of the input, and the ids of the nodes it recalled
+
+### `(scheme-agent graph-import)`
+- `(graph-import! g memory-path kb-path load-file)` — imports each file given, `#f` skipping
+  one, in one transaction; returns an alist of node counts
+
+### `(scheme-agent tool-registry)`
+Tool registration and dispatch.
+
+- `(make-tool name description input-schema handler)` — create a tool record
+- `(tool->definition t)` — convert to Anthropic API format
+- `(dispatch-tool-calls tools tool-use-blocks)` — dispatch tool use blocks to handlers
+
+### `(scheme-agent agent-loop)`
+Core agent loop: prompt -> LLM -> tool dispatch -> repeat.
+
+- `(make-agent client system-prompt tools max-iterations [graph-store])` — create an agent; with a graph store, the loop records every step in it
+- `(agent-run agent user-message)` — run the loop, return final text
+- `(agent-run-with-history agent messages)` — run with pre-built messages list, returns `(values text updated-messages)`
+
+### `(scheme-agent repl)`
+Interactive REPL with slash commands.
+
+- `(run-repl agent max-context-chars)` — start the REPL loop
+- `(parse-command input)` — parse `/command arg` input, returns `(values cmd arg)` or `(values #f input)`
+- `(parse-cli-args args)` — parse CLI args into alist with defaults
+- `(default-system-prompt)` — built-in system prompt string
+- `(help-text)` — help text for REPL commands
+
+### `(scheme-agent safety)`
+Harness-checker safety gate. Validates Scheme code before execution.
+
+- `(validate-scheme-code code)` — validate with default config, returns `(ok)` or `(violations . "output")`
+- `(validate-scheme-code code config)` — validate with custom config
+- `(make-safety-config libdirs program whitelist signatures depth)` — custom config
+- `(default-safety-config)` — default config: the checker in this repository
+
+### `(scheme-agent tools rest-api)`
+Built-in REST API tool: `rest_api_call`.
+
+### `(scheme-agent tools scheme-eval)`
+Safety-gated Scheme code execution tool: `execute_scheme_code`.
+
+- Validates code via harness-checker (whitelist, type, termination checks)
+- Evaluates approved code in a sandboxed environment with engine-based timeout
+- Returns JSON with `result` and `output` fields, or `error` on violations/runtime errors
+
+### `(scheme-agent util)`
+String and port utilities.
+
+## Testing
+
+```bash
+# The full suite. Tests that need Ollama are skipped when it is not running:
+scheme-agent/run-tests.sh
+
+# One test file:
+scheme --libdirs "$LIBDIRS" --program scheme-agent/src/tests/test-safety.ss
+
+# The comparison harness, against a fake model server:
+python3 -m unittest discover -s scheme-agent/compare
+```

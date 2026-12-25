@@ -120,7 +120,7 @@
              (string-contains (json-ref (last-request) "system" "") graph-subgraph-marker))
 (assert-true "it shows a group's steps"
              (for-all (lambda (m) (string-contains (last-prompt)
-                                                   (string-append "input: " (graph-node-body (graph-store-get g m)))))
+                                                   (string-append "user: " (graph-node-body (graph-store-get g m)))))
                       (graph-store-members g (car (last-pair ids)))))
 (assert-true "under the group's number"
              (string-contains (last-prompt) (format "[~a]" (car (last-pair ids)))))
@@ -190,8 +190,8 @@
   (graph-subgraphs-refresh! g client)
   (assert-true "a call takes the first groups" (string-contains (last-prompt) "0-0 a"))
   (assert-true (format "and at most ~a of them" graph-subgraph-batch-limit)
-               (and (string-contains (last-prompt) (format "input: ~a-0" (- graph-subgraph-batch-limit 1)))
-                    (not (string-contains (last-prompt) (format "input: ~a-0" graph-subgraph-batch-limit)))))
+               (and (string-contains (last-prompt) (format "user: ~a-0" (- graph-subgraph-batch-limit 1)))
+                    (not (string-contains (last-prompt) (format "user: ~a-0" graph-subgraph-batch-limit)))))
   (assert-true "each step is cut to its share"
                (and (not (string-contains (last-prompt) "END"))
                     (<= (string-length (last-prompt))
@@ -213,6 +213,8 @@
   (script-texts! (answers ids "a") (answers ids "b") (answers ids "c"))
   (assert-equal "so a turn writes eight" (graph-subgraphs-refresh! g client) 8)
   (assert-equal "the first eight" (graph-store-unwritten g) (list-tail ids 8))
+  (assert-true "the prompt finds the user's facts by their label"
+               (string-contains (json-ref (last-request) "system" "") "the facts the user gave, on the lines marked user, before general chat. The index only tells the agent where to look, so say that a detail exists and"))
   (assert-true "the prompt shows the form of the reply"
                (string-contains (json-ref (last-request) "system" "") "{\"12\": \"...\"}")))
 (let* ((g (make-graph-store ":memory:")) (step (string-append (make-string 300 #\y) "CUT")))
@@ -221,7 +223,7 @@
   (mark!)
   (graph-subgraphs-refresh! g client)
   (assert-true "forty steps get 300 characters each"
-               (and (string-contains (last-prompt) (string-append "input: " (make-string 300 #\y) "\n"))
+               (and (string-contains (last-prompt) (string-append "user: " (make-string 300 #\y) "\n"))
                     (not (string-contains (last-prompt) "CUT")))))
 
 (display "\nTest 6b: the least failed groups go first\n")

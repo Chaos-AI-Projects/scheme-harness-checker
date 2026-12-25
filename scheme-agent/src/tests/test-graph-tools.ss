@@ -175,8 +175,9 @@
        (tools (make-graph-tools g))
        (input (graph-record-input! g "an input"))
        (before (count-nodes g)))
-  (assert-true "a node that is not a note"
-               (starts-with? (run tools "memory_note" "text" "x" "revises" input) "Error:"))
+  (assert-equal "a node that is not a note"
+                (run tools "memory_note" "text" "x" "revises" input)
+                (format "Error: [~a user] is not a note" input))
   (assert-true "a node that does not exist"
                (starts-with? (run tools "memory_note" "text" "x" "revises" 99) "Error:"))
   (assert-true "not an id"
@@ -196,16 +197,16 @@
        (c (graph-store-add-node! g "reply" "lunch is at noon"))
        (out (run tools "memory_search" "query" "staging")))
   (assert-true "the input, as [id kind] description"
-               (contains? out (format "[~a input] which port does staging use" a)))
+               (contains? out (format "[~a user] which port does staging use" a)))
   (assert-true "the long result by its description"
-               (contains? out (format "[~a tool_result] staging x" b)))
+               (contains? out (format "[~a result] staging x" b)))
   (assert-true "never the whole body"
                (not (contains? out (make-string 1001 #\x))))
   (assert-true "not a non-match" (not (contains? out "lunch")))
   (graph-store-set-description! g b "staging deploy log summary")
   (let ((out2 (run tools "memory_search" "query" "staging")))
     (assert-true "a generated description replaces the stand-in"
-                 (contains? out2 (format "[~a tool_result] staging deploy log summary" b))))
+                 (contains? out2 (format "[~a result] staging deploy log summary" b))))
   (assert-equal "no match" (run tools "memory_search" "query" "zebra") "No matching nodes.")
   (assert-equal "no words" (run tools "memory_search" "query" "  ") "No matching nodes.")
   (assert-true "a multi-line description is indented"
@@ -239,7 +240,7 @@
        (out (run tools "memory_search" "query" "deploy" "k" 2)))
   (assert-true "the revision is found" (contains? out (format "[~a note]" new)))
   (assert-true "the revised note is not" (not (contains? out (format "[~a note]" old))))
-  (assert-true "the next match fills its place" (contains? out (format "[~a input]" other)))
+  (assert-true "the next match fills its place" (contains? out (format "[~a user]" other)))
   ;; No revised note matches "zebra", so all k + 1 fetched hits are live.
   (graph-store-add-node! g "input" "zebra one")
   (graph-store-add-node! g "input" "zebra two")
@@ -257,7 +258,7 @@
        (body (string-append "log start\n" (make-string 5000 #\y) "\nlog end"))
        (id (graph-store-add-node! g "tool_result" body))
        (out (run tools "memory_get" "id" id)))
-  (assert-true "the header names id and kind" (starts-with? out (format "[~a tool_result]" id)))
+  (assert-true "the header names id and kind" (starts-with? out (format "[~a result]" id)))
   (assert-true "the whole body follows" (contains? out (string-append "\n" body)))
   (assert-true "a string id works" (equal? (run tools "memory_get" "id" (number->string id)) out))
   (assert-equal "an unknown id" (run tools "memory_get" "id" 99) "No node 99.")
@@ -269,7 +270,7 @@
   (assert-true "\"0\" is not an id" (starts-with? (run tools "memory_get" "id" "0") "Error:"))
   (do ((i 0 (+ i 1))) ((= i 15)) (graph-store-add-node! g "input" (format "filler ~a" i)))
   (assert-true "a two-digit string id is read in base 10"
-               (starts-with? (run tools "memory_get" "id" "12") "[12 input] written"))
+               (starts-with? (run tools "memory_get" "id" "12") "[12 user] written"))
   (assert-true "so is a two-digit number"
                (contains? (run tools "memory_get" "id" 12) "\nfiller 10")))
 
@@ -407,7 +408,7 @@
   (graph-store-set-description! g 5 "the database's port")
   (assert-equal "its text, then its steps without the revised note"
                 (run tools "memory_get" "id" 5)
-                "[5 summary] the database's port\n[1 input] port?\n[3 note] port 6544\n  says ops\n[4 reply] ok\n")
+                "[5 summary] the database's port\n[1 user] port?\n[3 note] port 6544\n  says ops\n[4 reply] ok\n")
   (assert-equal "memory_search finds the summary"
                 (parameterize ((graph-summaries? #t)) (run tools "memory_search" "query" "database"))
                 "[5 summary] the database's port\n")
@@ -415,21 +416,21 @@
                 (run tools "memory_search" "query" "database") "No matching nodes.")
   (assert-true "a summary cannot be revised"
                (contains? (run tools "memory_note" "text" "x" "revises" 5)
-                          "Error: node 5 is a summary")))
+                          "Error: [5 summary] is not a note")))
 (let* ((g (make-graph-store ":memory:")) (tools (make-graph-tools g)) (ids (map (lambda (i) (+ i 1)) (iota 40))))
   (for-each (lambda (i) (graph-store-add-node! g "input" (make-string 990 #\x) 0)) ids)
   (graph-store-set-groups! g (list ids))
   (graph-store-set-description! g 41 "much")
   (let ((out (run tools "memory_get" "id" 41)))
     (assert-true "a large group is cut" (<= (string-length out) (+ graph-get-group-limit 200)))
-    (assert-true "but not to nothing" (contains? out "[19 input]"))
+    (assert-true "but not to nothing" (contains? out "[19 user]"))
     (assert-true "and says how much is left out"
                  (contains? out "21 more memories in this group; find them with memory_search."))))
 
 (let* ((g (make-graph-store ":memory:")) (tools (make-graph-tools g)) (ids (map (lambda (i) (+ i 1)) (iota 21))))
   (define (add! n) (graph-store-add-node! g "input" (make-string n #\x) 0))
   (define fixed (+ (string-length "[22 summary] much\n")
-                   (apply + (map (lambda (id) (string-length (format "[~a input] \n" id))) ids))))
+                   (apply + (map (lambda (id) (string-length (format "[~a user] \n" id))) ids))))
   (assert-equal "a group is listed up to 20,000 characters" graph-get-group-limit 20000)
   (do ((i 0 (+ i 1))) ((= i 20)) (add! 950))
   (add! (- graph-get-group-limit fixed (* 20 950)))
@@ -437,7 +438,7 @@
   (graph-store-set-description! g 22 "much")
   (let ((out (run tools "memory_get" "id" 22)))
     (assert-equal "a group of exactly the limit is whole" (string-length out) graph-get-group-limit)
-    (assert-true "with its last step" (contains? out "[21 input]")))
+    (assert-true "with its last step" (contains? out "[21 user]")))
   (assert-true "memory_get tells the model what a summary gives"
                (contains? (tool-description (find (lambda (t) (string=? (tool-name t) "memory_get")) tools))
                           "For a summary, lists the memories it covers.")))

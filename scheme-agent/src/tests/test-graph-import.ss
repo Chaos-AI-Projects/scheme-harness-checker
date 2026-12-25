@@ -173,6 +173,7 @@
 (let* ((g (fresh-graph))
        (n (graph-import-conversation! g conv-path)))
   (assert-equal "both kept" n 2)
+  (assert-equal "the call carries its tool's name" (map graph-node-source (nodes g)) '(#f "rest_api"))
   (assert-equal "kinds" (map graph-node-kind (nodes g)) '("reply" "tool_call")))
 
 (display "\nTest 5b: replies read as the live loop records them\n")

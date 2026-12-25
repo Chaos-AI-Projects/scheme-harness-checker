@@ -65,9 +65,9 @@
      graph-subgraph-marker
      " Each group below holds related memory entries. For each group write at most 300"
      " characters of plain text that name every topic in it: the people, things, places and"
-     " events, and what kind of detail is recorded about each. Name the facts the user gave"
-     " before general chat. The index only tells the agent where to look, so say that a detail"
-     " exists and leave its value out: \"the code of the user's locker\", never the code."
+     " events, and what kind of detail is recorded about each. Name the facts the user gave,"
+     " on the lines marked user, before general chat."
+     " The index only tells the agent where to look, so say that a detail exists and leave its value out: \"the code of the user's locker\", never the code."
      " Reply with only a JSON object mapping each group's number, as a string, to its text,"
      " for example {\"12\": \"...\"}."))
 
@@ -97,7 +97,7 @@
       (apply string-append (format "\n[~a]\n" id)
              (map (lambda (m)
                     (let ((n (graph-store-get g m)))
-                      (format "~a: ~a\n" (graph-node-kind n)
+                      (format "~a: ~a\n" (graph-node-label n)
                               (one-line (graph-node-description n) limit))))
                   members))))
 

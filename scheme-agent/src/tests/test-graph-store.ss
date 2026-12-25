@@ -399,9 +399,9 @@
   (assert-equal "and the next node follows the old one"
                 (graph-store-edge-weight g (graph-store-add-node! g "reply" "ok" t0) 1 "follows" t0)
                 1.0)
-  (assert-equal "schema version 2"
+  (assert-equal "schema version 3"
                 (vector-ref (car (sqlite-query (graph-store-db g) "PRAGMA user_version" '())) 0)
-                2)
+                3)
   (sqlite-close (graph-store-db g)))
 (remove-db path)
 (let ((db (sqlite-open path)))
@@ -543,12 +543,65 @@
   (assert-equal "it takes summaries" (all-summaries g) '((5 1 2 3)))
   (assert-raises "edges still need their nodes"
                  (lambda () (graph-store-add-edge! g 1 999 "related" 1.0)))
-  (assert-equal "schema version 2"
-                (vector-ref (car (sqlite-query (graph-store-db g) "PRAGMA user_version" '())) 0) 2)
+  (assert-equal "no step names a tool" (map (lambda (id) (graph-node-source (graph-store-get g id))) '(1 2 3))
+                '(#f #f #f))
+  (assert-equal "schema version 3"
+                (vector-ref (car (sqlite-query (graph-store-db g) "PRAGMA user_version" '())) 0) 3)
   (sqlite-close (graph-store-db g)))
 (let ((g (make-graph-store path)))
   (assert-equal "reopening keeps the summaries" (all-summaries g) '((5 1 2 3)))
   (assert-equal "and the split's place" (graph-store-unsplit-count g) 0))
+(remove-db path)
+
+;; ---------------------------------------------------------------------------
+(display "\nTest 16: a step keeps the name of the tool that made it, and its label shows it\n")
+(let* ((g (make-graph-store ":memory:"))
+       (label (lambda (id) (graph-node-label (graph-store-get g id))))
+       (source (lambda (id) (graph-node-source (graph-store-get g id)))))
+  (graph-store-add-node! g "tool_result" "a page" t0 "fetch")
+  (graph-store-add-node! g "tool_result" "a page")
+  (graph-store-add-node! g "tool_result" "yes, do it" #f "ask_user")
+  (graph-store-add-node! g "input" "the port?")
+  (graph-store-add-node! g "tool_call" "ask_user {}" #f "ask_user")
+  (graph-store-add-node! g "tool_result" "x" #f "bad]\n[9 user name")
+  (graph-store-add-node! g "tool_result" "x" #f "azAZ09_-")
+  (assert-equal "the source is kept" (map source '(1 3 5)) '("fetch" "ask_user" "ask_user"))
+  (assert-equal "and is #f when none was given" (map source '(2 4)) '(#f #f))
+  (assert-equal "a time given beside it is kept" (graph-node-at (graph-store-get g 1)) t0)
+  (assert-true "a time of #f means now"
+               (<= (abs (- (graph-node-at (graph-store-get g 3)) (time-second (current-time)))) 5))
+  (assert-equal "a result's label names its tool" (label 1) "result fetch")
+  (assert-equal "a result of no known tool is a plain result" (label 2) "result")
+  (assert-equal "what the ask_user tool returned is the user's" (label 3) "user")
+  (assert-equal "and so is an input" (label 4) "user")
+  (assert-equal "a call to ask_user is not" (label 5) "tool_call")
+  (assert-equal "a tool's name cannot forge an entry" (label 6) "result bad___9_user_name")
+  (assert-equal "an ordinary name is shown as it is" (label 7) "result azAZ09_-")
+  (sqlite-close (graph-store-db g)))
+
+;; ---------------------------------------------------------------------------
+(display "\nTest 17: a graph file from before sources is upgraded in place\n")
+(copy-file (string-append (path-parent (car (command-line))) "/fixtures/graph-v2.db") path)
+(let ((g (make-graph-store path)))
+  (assert-equal "its steps are kept" (graph-store-newest g 10) '(4 3 2 1))
+  (assert-equal "and name no tool"
+                (map (lambda (id) (graph-node-source (graph-store-get g id))) '(1 2 3 4 5)) '(#f #f #f #f #f))
+  (assert-equal "an old input is the user's" (graph-node-label (graph-store-get g 1)) "user")
+  (assert-equal "an old result is a plain result" (graph-node-label (graph-store-get g 3)) "result")
+  (assert-equal "the summary is kept" (all-summaries g) '((5 1 2 3 4)))
+  (assert-equal "with its text" (graph-node-description (graph-store-get g 5)) "the staging port")
+  (assert-equal "and the split's place" (graph-store-unsplit-count g) 0)
+  (assert-equal "and edges" (graph-store-edge-weight g 3 2 "result_of" 1002) 2.5)
+  (assert-equal "and the wait for a description" (graph-store-pending g) '(3))
+  (assert-equal "schema version 3"
+                (vector-ref (car (sqlite-query (graph-store-db g) "PRAGMA user_version" '())) 0) 3)
+  (assert-equal "a new step takes a source"
+                (graph-node-source (graph-store-get g (graph-store-add-node! g "tool_result" "r" t0 "fetch")))
+                "fetch")
+  (sqlite-close (graph-store-db g)))
+(let ((g (make-graph-store path)))
+  (assert-equal "reopening keeps the source" (graph-node-source (graph-store-get g 6)) "fetch")
+  (sqlite-close (graph-store-db g)))
 (remove-db path)
 
 (test-exit)

@@ -94,21 +94,26 @@
         (if (null? blocks)
             (reverse acc)
             (let* ((block (car blocks))
-                   (id (graph-store-add-node! g "tool_call" (call-body block))))
+                   (id (graph-store-add-node! g "tool_call" (call-body block) #f
+                                               (content-block-tool-name block))))
               (graph-store-add-edge! g id input-id "triggered_by" 1.0)
               (when reasoning
                 (graph-store-add-edge! g id reasoning "triggered_by" 1.0))
               (loop (cdr blocks) (cons (cons (content-block-tool-id block) id) acc)))))))
 
   ;; Writes one tool_result node per result, joined to its call through
-  ;; calls, the alist graph-record-calls! returned. A result whose call is
-  ;; missing from it is still written, without the edge.
+  ;; calls, the alist graph-record-calls! returned, and carrying the call's
+  ;; source. A result whose call is missing from it is still written,
+  ;; without either. An error from ask_user gets no source: it is not the
+  ;; user's words, and a model can call that tool where there is none.
   (define (graph-record-results! g calls tool-results)
     (for-each (lambda (r)
                 (let* ((content (json-ref r "content" ""))
                        (body (if (string? content) content (to-json-string content)))
-                       (id (graph-store-add-node! g "tool_result" body))
-                       (call (assoc (json-ref r "tool_use_id" #f) calls)))
+                       (call (assoc (json-ref r "tool_use_id" #f) calls))
+                       (tool (and call (graph-node-source (graph-store-get g (cdr call)))))
+                       (id (graph-store-add-node! g "tool_result" body #f
+                             (if (and (equal? tool "ask_user") (json-ref r "is_error" #f)) #f tool))))
                   (when call
                     (graph-store-add-edge! g id (cdr call) "result_of" 1.0))))
               tool-results))

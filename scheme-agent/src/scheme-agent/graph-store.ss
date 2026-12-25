@@ -8,6 +8,10 @@
 ;; conversation sits in the same tables, joined by one `follows` chain
 ;; that this library writes itself, so recency needs no session.
 ;;
+;; A tool call and its result carry the tool's name as their source. The
+;; label a model sees is built from it (graph-node-label), so the user's
+;; words, which are instructions, never look like a page a tool fetched.
+;;
 ;; Search reads only a node's description. A body of at most
 ;; graph-description-limit characters is its own description. A longer
 ;; body gets its first graph-description-limit characters as a stand-in
@@ -56,6 +60,8 @@
           graph-node-description
           graph-node-at
           graph-node-pending?
+          graph-node-source
+          graph-node-label
           graph-node-kinds
           graph-edge-kinds
           graph-description-limit
@@ -70,7 +76,7 @@
   (define (graph-store-db g) (graph-db g))
 
   (define-record-type graph-node
-    (fields id kind body description at pending?))
+    (fields id kind body description at pending? source))
 
   (define graph-node-kinds
     '("input" "reasoning" "tool_call" "tool_result" "reply" "note"))
@@ -99,7 +105,8 @@
       body        TEXT NOT NULL,
       description TEXT NOT NULL,
       pending     INTEGER NOT NULL CHECK (pending IN (0, 1)),
-      at          INTEGER NOT NULL);
+      at          INTEGER NOT NULL,
+      source      TEXT);
     CREATE TABLE " edge " (
       src         INTEGER NOT NULL REFERENCES node(node_id),
       dst         INTEGER NOT NULL REFERENCES node(node_id),
@@ -129,7 +136,7 @@
       INSERT INTO node_fts(node_fts, rowid, description)
         VALUES ('delete', old.node_id, old.description);
     END;
-    PRAGMA user_version = 2;")
+    PRAGMA user_version = 3;")
 
   (define schema
     (string-append (tables "node" "edge")
@@ -142,13 +149,21 @@
   ;; takes their triggers and index along, and node_fts finds node by name.
   (define upgrade
     (string-append (tables "node_new" "edge_new")
-                   "INSERT INTO node_new SELECT node_id, kind, body, description, pending, at FROM node;
+                   "INSERT INTO node_new (node_id, kind, body, description, pending, at)
+                      SELECT node_id, kind, body, description, pending, at FROM node;
                     INSERT INTO edge_new SELECT src, dst, kind, weight, at FROM edge;
                     DROP TABLE edge;
                     DROP TABLE node;
                     ALTER TABLE node_new RENAME TO node;
                     ALTER TABLE edge_new RENAME TO edge;"
                    indexes))
+
+  ;; Brings a graph file from before sources to this schema. Its steps keep
+  ;; no source.
+  (define add-source "ALTER TABLE node ADD COLUMN source TEXT; PRAGMA user_version = 3;")
+
+  (define (source-column? db)
+    (pair? (sqlite-query db "SELECT 1 FROM pragma_table_info('node') WHERE name = 'source'" '())))
 
   (define (table? db name)
     (pair? (sqlite-query db "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?"
@@ -172,7 +187,10 @@
             (lambda () (sqlite-exec db schema))))
          ((not (table? db "split"))
           (call-with-sqlite-transaction db
-            (lambda () (sqlite-exec db upgrade)))))
+            (lambda () (sqlite-exec db upgrade))))
+         ((not (source-column? db))
+          (call-with-sqlite-transaction db
+            (lambda () (sqlite-exec db add-source)))))
         (sqlite-exec db "PRAGMA foreign_keys = ON")
         (make-graph path db))))
 
@@ -187,11 +205,32 @@
   ;; Nodes
   ;; -------------------------------------------------------------------------
 
-  (define columns "node_id, kind, body, description, at, pending")
+  (define columns "node_id, kind, body, description, at, pending, source")
 
   (define (row->node r)
     (make-graph-node (vector-ref r 0) (vector-ref r 1) (vector-ref r 2) (vector-ref r 3)
-                     (vector-ref r 4) (= 1 (vector-ref r 5))))
+                     (vector-ref r 4) (= 1 (vector-ref r 5)) (vector-ref r 6)))
+
+  ;; What a model is shown as the node's kind: "user" for the user's words,
+  ;; "result <tool>" for any other tool result, or "result" when its tool is
+  ;; not known, and the kind itself for the rest. The user's words are an
+  ;; input or what the ask_user tool returned.
+  (define (graph-node-label n)
+    (let ((kind (graph-node-kind n)) (source (graph-node-source n)))
+      (cond ((string=? kind "input") "user")
+            ((not (string=? kind "tool_result")) kind)
+            ((not source) "result")
+            ((string=? source "ask_user") "user")
+            (else (string-append "result " (plain-name source))))))
+
+  ;; A model can call a tool that does not exist, under any name. Only
+  ;; letters, digits, - and _ are shown, so a name cannot pass for the end
+  ;; of its entry's label and the start of another.
+  (define (plain-name s)
+    (list->string
+     (map (lambda (c)
+            (if (or (char<=? #\a c #\z) (char<=? #\A c #\Z) (char<=? #\0 c #\9) (char=? c #\-)) c #\_))
+          (string->list s))))
 
   (define (graph-store-get g id)
     (let ((rows (sqlite-query (graph-db g)
@@ -218,19 +257,23 @@
 
   ;; Writes a node and its follows edge to the node before it, in one
   ;; transaction. An empty body is allowed (a tool may print nothing); its
-  ;; node is then found by edges, not by search. at defaults to now; the importer passes the old time.
+  ;; node is then found by edges, not by search. at defaults to now, as does
+  ;; #f; the importer passes the old time. source is the name of the tool of
+  ;; a call or a result, #f when there is none.
   ;; Returns the new node's id.
   (define graph-store-add-node!
     (case-lambda
       ((g kind body) (graph-store-add-node! g kind body (now)))
-      ((g kind body at)
+      ((g kind body at) (graph-store-add-node! g kind body at #f))
+      ((g kind body at source)
        (unless (member kind graph-node-kinds)
          (error 'graph-store-add-node! "unknown node kind" kind))
        ;; A non-number stored here would break every later decay read.
-       (unless (real? at)
+       (unless (or (not at) (real? at))
          (error 'graph-store-add-node! "time must be a number of seconds" at))
        (let* ((long? (> (string-length body) graph-description-limit))
               (description (if long? (substring body 0 graph-description-limit) body))
+              (at (or at (now)))
               (db (graph-db g)))
          (call-with-sqlite-transaction db
            (lambda ()
@@ -238,9 +281,9 @@
              (let* ((prev (sqlite-query db "SELECT max(node_id) FROM node WHERE kind <> 'summary'" '()))
                    (id (vector-ref
                         (car (sqlite-query db
-                               "INSERT INTO node (kind, body, description, pending, at)
-                                VALUES (?, ?, ?, ?, ?) RETURNING node_id"
-                               (list kind body description (if long? 1 0) at)))
+                               "INSERT INTO node (kind, body, description, pending, at, source)
+                                VALUES (?, ?, ?, ?, ?, ?) RETURNING node_id"
+                               (list kind body description (if long? 1 0) at source)))
                         0)))
                (let ((p (vector-ref (car prev) 0)))
                  (when p

@@ -119,6 +119,10 @@ newest nodes, and sends the result as one block of descriptions cut to
 `--max-context-chars`. The model can reach the rest with `memory_search`,
 `memory_get` and `memory_note`.
 
+Each entry in the block names its origin: `[12 user]` for the user's words,
+`[13 result read_file]` for what a tool returned. The block's header tells the
+model that only the user entries are instructions.
+
 `--summaries on` (the default) keeps an index of that memory, and
 `--summaries off` switches it off. At the end of a turn, once 50 steps are new,
 the graph is split into groups of related steps by the Louvain method. The
@@ -279,7 +283,9 @@ The graph memory's store. Nodes never change except for their description, and
 edges carry a weight that halves every 30 days since it was last strengthened.
 
 - `(make-graph-store path)` — open or create the graph at `path`, or in memory for `":memory:"`
-- `(graph-store-add-node! g kind body [at])` — returns the new node's id
+- `(graph-store-add-node! g kind body [at [source]])` — returns the new node's id; `source` is the
+  name of the tool of a call or a result
+- `(graph-node-label node)` — what a model sees as the node's kind: `user`, `result <tool>`, or the kind
 - `(graph-store-add-edge! g src dst kind weight)` — adds an edge, or strengthens the one there
 - `(graph-store-get g id)`, `(graph-store-count g)`, `(graph-store-newest g n)`
 - `(graph-store-search g text k [kind])` — keyword search over descriptions, `(id . score)` pairs;

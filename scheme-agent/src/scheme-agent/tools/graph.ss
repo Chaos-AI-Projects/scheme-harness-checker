@@ -149,7 +149,7 @@
                       (take-at-most live k))))))
 
   (define (entry n)
-    (format "[~a ~a] ~a\n" (graph-node-id n) (graph-node-kind n)
+    (format "[~a ~a] ~a\n" (graph-node-id n) (graph-node-label n)
             (indent-continuations (graph-node-description n))))
 
   ;; A summary, then the entries of the steps it covers, oldest first. The
@@ -178,7 +178,7 @@
               (else
                 (let ((revs (revisions g id)))
                   (format "[~a ~a] written ~a~a\n~a"
-                          id (graph-node-kind n) (date-string (graph-node-at n))
+                          id (graph-node-label n) (date-string (graph-node-at n))
                           (if (null? revs)
                               ""
                               (format ", revised by [~a]" (car (last-pair revs))))
@@ -196,7 +196,7 @@
        ((and rv (not old)) "Error: revises must be a note id such as 17")
        ((and old (not old-node)) (format "Error: no node ~a to revise" old))
        ((and old-node (not (string=? (graph-node-kind old-node) "note")))
-        (format "Error: node ~a is a ~a, not a note" old (graph-node-kind old-node)))
+        (format "Error: [~a ~a] is not a note" old (graph-node-label old-node)))
        (else
         (let* ((body (if source (string-append text "\n\nSource: " source) text))
                (id (graph-store-add-node! g "note" body))

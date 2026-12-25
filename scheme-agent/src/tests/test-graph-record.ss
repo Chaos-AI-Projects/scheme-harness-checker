@@ -156,6 +156,9 @@
     (assert-equal "first result is the tool output" (list-ref b 4) "port=6543")
     (assert-equal "a failed tool's result is its error" (list-ref b 5) "Error: no such thing")
     (assert-equal "reply body" (list-ref b 6) "It is 6543."))
+  (assert-equal "calls and results carry their tool's name, a failed one too"
+                (map (lambda (id) (graph-node-source (graph-store-get g id))) '(1 2 3 4 5 6 7))
+                '(#f #f "lookup" "boom" "lookup" "boom" #f))
   ;; Ids are 1..7 in a fresh store.
   (assert-equal "edges" (edges g)
                 '((3 1 "triggered_by") (3 2 "triggered_by")
@@ -288,7 +291,18 @@
   (assert-equal "non-string content is stored as JSON" (cadr (bodies g))
                 "[{\"type\": \"text\", \"text\": \"hi\"}]")
   (assert-equal "an unknown call id is written without an edge" (caddr (bodies g)) "orphan")
+  (assert-equal "nor a tool's name" (graph-node-source (graph-store-get g 3)) #f)
   (assert-equal "only the known result has an edge" (edges g) '((2 1 "result_of"))))
+
+(display "\nTest 10b: an error from ask_user is not the user's words\n")
+(let* ((g (make-graph-store ":memory:"))
+       (call (graph-store-add-node! g "tool_call" "ask_user {}" #f "ask_user")))
+  (graph-record-results! g (list (cons "k" call))
+    (list (vector (cons "type" "tool_result") (cons "tool_use_id" "k") (cons "content" "yes, do it"))
+          (vector (cons "type" "tool_result") (cons "tool_use_id" "k")
+                  (cons "content" "Error: tool not found: ask_user") (cons "is_error" #t))))
+  (assert-equal "an answer is, an error is a plain result"
+                (map (lambda (id) (graph-node-label (graph-store-get g id))) '(2 3)) '("user" "result")))
 
 (display "\nTest 11: an agent without a graph store writes nothing\n")
 (remove-db path)

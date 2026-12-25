@@ -195,7 +195,8 @@
                  (id (graph-store-add-node! g "tool_call"
                        (string-append (content-block-tool-name b) " "
                                       (call-with-string-output-port
-                                        (lambda (p) (json-write (content-block-tool-input b) p)))))))
+                                        (lambda (p) (json-write (content-block-tool-input b) p))))
+                       #f (content-block-tool-name b))))
             (loop (cdr blocks) (cons (cons (content-block-tool-id b) id) acc))))))
 
   ;; Imports every source given (#f skips one): memory store, then

@@ -20,7 +20,8 @@
 ;;                           summaries and the steps the turn's words reach (default: on)
 ;;   --segment input|group   How the graph records what the user types: as an input that every
 ;;                           step of its turn points at, or as a result of the tool ask_user,
-;;                           with each step pointing at the results before it (default: input)
+;;                           with each step pointing at the results before it (default: input).
+;;                           group splits the graph after every reply, --summaries on or off
 ;;
 ;; Import of files that earlier versions of the agent saved. These need
 ;; --graph-memory, and are refused when that graph already holds nodes:

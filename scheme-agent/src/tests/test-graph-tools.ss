@@ -70,11 +70,11 @@
 (define (edges g)
   (map (lambda (r) (list (vector-ref r 0) (vector-ref r 1) (vector-ref r 2) (vector-ref r 3)))
        (sqlite-query (graph-store-db g)
-         "SELECT src, dst, kind, weight FROM edge WHERE kind <> 'follows' ORDER BY src, dst, kind" '())))
+         "SELECT src, dst, kind, weight FROM edge WHERE kind NOT IN ('follows', 'summarises') ORDER BY src, dst, kind" '())))
 
 (define (kinds g)
   (map (lambda (r) (vector-ref r 0))
-       (sqlite-query (graph-store-db g) "SELECT kind FROM node ORDER BY node_id" '())))
+       (sqlite-query (graph-store-db g) "SELECT kind FROM node WHERE kind <> 'summary' ORDER BY node_id" '())))
 
 ;; The id in "Noted as [17]."
 (define (noted-id s)
@@ -331,6 +331,8 @@
                         (list note (list-ref ids 3) "result_of" 1.0))))
   (assert-equal "the parameter is unset after the turn" (graph-current-received) '()))
 
+;; Two shared topic words make a match, so that the texts below can be short.
+(graph-related-floor 2)
 (display "\nTest 14b: with group segmentation a note joins every result the model had just received\n")
 (remove-db path)
 (parameterize ((graph-segment-group? #t))

@@ -56,8 +56,8 @@
   (define graph-related-limit 3)
 
   ;; How many topic words two descriptions must share for graph-relate! to
-  ;; join them.
-  (define graph-related-floor (make-parameter 2))
+  ;; join them. Of 1, 2 and 3, three placed steps best on two kept graphs.
+  (define graph-related-floor (make-parameter 3))
 
   ;; Ids the steps being recorded point at by triggered_by: the turn's input
   ;; or, with graph-segment-group? on, the results the model just received; '()

@@ -45,17 +45,17 @@
 
 (define (kinds g)
   (map (lambda (r) (vector-ref r 0))
-       (sqlite-query (graph-store-db g) "SELECT kind FROM node ORDER BY node_id" '())))
+       (sqlite-query (graph-store-db g) "SELECT kind FROM node WHERE kind <> 'summary' ORDER BY node_id" '())))
 
 (define (bodies g)
   (map (lambda (r) (vector-ref r 0))
        (sqlite-query (graph-store-db g) "SELECT body FROM node ORDER BY node_id" '())))
 
-;; Edges other than follows, as (src dst kind), in a fixed order.
+;; Edges other than follows and summarises, as (src dst kind), in a fixed order.
 (define (edges g)
   (map (lambda (r) (list (vector-ref r 0) (vector-ref r 1) (vector-ref r 2)))
        (sqlite-query (graph-store-db g)
-         "SELECT src, dst, kind FROM edge WHERE kind <> 'follows' ORDER BY src, dst, kind" '())))
+         "SELECT src, dst, kind FROM edge WHERE kind NOT IN ('follows', 'summarises') ORDER BY src, dst, kind" '())))
 
 (define (close? a b) (< (abs (- a b)) 1e-9))
 
@@ -311,6 +311,15 @@
 (assert-equal "off unless set" (graph-segment-group?) #f)
 (parameterize ((graph-segment-group? #t))
   (let* ((g (make-graph-store ":memory:"))
+         (three (graph-record-input! g "staging port db1"))
+         (two (graph-record-input! g "staging port tulips"))
+         (line (graph-record-input! g "db1: which staging port?")))
+    (assert-true "three shared topic words make a match" (graph-store-edge-weight g line three "related"))
+    (assert-equal "two do not" (graph-store-edge-weight g line two "related") #f)))
+;; Two make one from here on, so that the texts below can be short.
+(graph-related-floor 2)
+(parameterize ((graph-segment-group? #t))
+  (let* ((g (make-graph-store ":memory:"))
          (old (graph-store-add-node! g "input" "the staging port"))
          (fetched (graph-store-add-node! g "tool_result" "staging port staging port" #f "read_file"))
          (a (graph-record-input! g "staging port?"))
@@ -388,7 +397,6 @@
            (list (vector (cons "type" "tool_result") (cons "tool_use_id" "k") (cons "content" text)))))))
 
 (display "\nTest 16: with group segmentation a result is related to earlier results and notes\n")
-(assert-equal "a match needs two shared topic words" (graph-related-floor) 2)
 (parameterize ((graph-segment-group? #t))
   (let* ((g (make-graph-store ":memory:"))
          (note (graph-store-add-node! g "note" "staging database lives on host db1"))

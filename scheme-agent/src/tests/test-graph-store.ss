@@ -400,9 +400,9 @@
   (assert-equal "and the next node follows the old one"
                 (graph-store-edge-weight g (graph-store-add-node! g "reply" "ok" t0) 1 "follows" t0)
                 1.0)
-  (assert-equal "schema version 4"
+  (assert-equal "schema version 5"
                 (vector-ref (car (sqlite-query (graph-store-db g) "PRAGMA user_version" '())) 0)
-                4)
+                5)
   (sqlite-close (graph-store-db g)))
 (remove-db path)
 (let ((db (sqlite-open path)))
@@ -473,6 +473,36 @@
   (graph-store-set-groups! g '((5 6)))
   (assert-equal "a group that shares no member with a summary does not take it over"
                 (all-summaries g) '((9 5 6))))
+(remove-db path)
+
+(display "\nTest 13b: a summary pass keeps its own count of steps and its own list\n")
+(let ((g (make-graph-store path)))
+  (add-inputs! g 9)
+  (graph-store-set-groups! g '((1 2 3) (4 5 6)))              ; summaries 10 and 11
+  (assert-equal "a split does not touch the count" (graph-store-steps-since-pass g) 9)
+  (assert-equal "nor the list" (graph-store-pass-waiting g) '())
+  (graph-store-begin-pass! g)
+  (assert-equal "a pass that begins resets the count" (graph-store-steps-since-pass g) 0)
+  (assert-equal "and lists the summaries that wait" (graph-store-pass-waiting g) '(10 11))
+  (assert-equal "a step after it is new" (begin (graph-store-add-node! g "input" "next" t0)
+                                                (graph-store-steps-since-pass g)) 1)
+  (graph-store-set-description! g 10 "tulips")
+  (graph-store-set-groups! g '((1 2) (4 5) (7 8 9)))
+  (assert-equal "all three wait" (graph-store-unwritten g) '(10 11 13))
+  (assert-equal "but one the pass wrote is not its work again, nor is a later one"
+                (graph-store-pass-waiting g) '(11))
+  (sqlite-close (graph-store-db g)))
+(let ((g (make-graph-store path)))
+  (assert-equal "another process goes on with the list" (graph-store-pass-waiting g) '(11))
+  (assert-equal "and the count" (graph-store-steps-since-pass g) 1)
+  (graph-store-set-groups! g '((7 8 9)))
+  (assert-equal "a summary that is deleted leaves the list" (graph-store-pass-waiting g) '())
+  (graph-store-begin-pass! g)
+  (assert-equal "the next pass takes what waits then" (graph-store-pass-waiting g) '(13))
+  (graph-store-set-groups! g '((1 2 3) (7 8 9)))
+  (graph-store-begin-pass! g)
+  (assert-equal "with what the pass before left" (graph-store-pass-waiting g) '(13 14))
+  (sqlite-close (graph-store-db g)))
 (remove-db path)
 
 (display "\nTest 14: a summary takes no part in recency or spreading\n")
@@ -546,8 +576,8 @@
                  (lambda () (graph-store-add-edge! g 1 999 "related" 1.0)))
   (assert-equal "no step names a tool" (map (lambda (id) (graph-node-source (graph-store-get g id))) '(1 2 3))
                 '(#f #f #f))
-  (assert-equal "schema version 4"
-                (vector-ref (car (sqlite-query (graph-store-db g) "PRAGMA user_version" '())) 0) 4)
+  (assert-equal "schema version 5"
+                (vector-ref (car (sqlite-query (graph-store-db g) "PRAGMA user_version" '())) 0) 5)
   (sqlite-close (graph-store-db g)))
 (let ((g (make-graph-store path)))
   (assert-equal "reopening keeps the summaries" (all-summaries g) '((5 1 2 3)))
@@ -592,16 +622,24 @@
   (assert-equal "the summary is kept" (all-summaries g) '((5 1 2 3 4)))
   (assert-equal "with its text" (graph-node-description (graph-store-get g 5)) "the staging port")
   (assert-equal "and the split's place" (graph-store-unsplit-count g) 0)
+  (assert-equal "where its last summary pass began too" (graph-store-steps-since-pass g) 0)
+  (assert-equal "which left nothing" (graph-store-pass-waiting g) '())
   (assert-equal "and edges" (graph-store-edge-weight g 3 2 "result_of" 1002) 2.5)
   (assert-equal "and the wait for a description" (graph-store-pending g) '(3))
-  (assert-equal "schema version 4"
-                (vector-ref (car (sqlite-query (graph-store-db g) "PRAGMA user_version" '())) 0) 4)
+  (assert-equal "schema version 5"
+                (vector-ref (car (sqlite-query (graph-store-db g) "PRAGMA user_version" '())) 0) 5)
   (assert-equal "a new step takes a source"
                 (graph-node-source (graph-store-get g (graph-store-add-node! g "tool_result" "r" t0 "fetch")))
                 "fetch")
   (sqlite-close (graph-store-db g)))
 (let ((g (make-graph-store path)))
   (assert-equal "reopening keeps the source" (graph-node-source (graph-store-get g 6)) "fetch")
+  (assert-equal "and does not move the pass" (graph-store-steps-since-pass g) 1)
+  ;; As a build before passes left it: one summary still waits.
+  (sqlite-exec (graph-store-db g) "DROP TABLE pass; DROP TABLE pass_summary; UPDATE node SET pending = 1 WHERE node_id = 5")
+  (sqlite-close (graph-store-db g)))
+(let ((g (make-graph-store path)))
+  (assert-equal "an upgraded file goes on writing the summaries that wait" (graph-store-pass-waiting g) '(5))
   (sqlite-close (graph-store-db g)))
 (remove-db path)
 

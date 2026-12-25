@@ -12,14 +12,25 @@
 ;; held; with them the groups were time windows, 92-98% of each from one
 ;; stretch of the history.
 ;;
-;; The split runs at the end of a turn once graph-subgraph-every steps are
-;; new. It costs no model call. The writing does, and only for a group
-;; whose members changed (graph-store-set-groups!). Nothing in
-;; graph-subgraphs-refresh! raises: the turn's reply already exists.
+;; With --segment input the split runs at the end of a turn once
+;; graph-subgraph-every steps are new. It costs no model call. The writing
+;; does, and only for a group whose members changed
+;; (graph-store-set-groups!).
+;;
+;; With --segment group the split runs after every reply. Were the writing
+;; to follow it, most replies would cost calls. So the writing goes in
+;; passes: one begins once graph-subgraph-every steps are new since the last
+;; began, takes the summaries that wait then, and works through them over as
+;; many replies as it needs. A summary that starts to wait later is left for
+;; the next pass.
+;;
+;; Neither graph-subgraphs-refresh! nor graph-subgraphs-regroup! raises: the
+;; turn's reply already exists.
 
 (library (scheme-agent graph-subgraph)
   (export graph-summaries?
           graph-subgraphs-refresh!
+          graph-subgraphs-regroup!
           graph-subgraph-split!
           graph-subgraph-every
           graph-subgraph-min-size
@@ -118,11 +129,12 @@
           (hashtable-set! failures g h)
           h)))
 
-  (define (batch g failed)
+  ;; The summaries of ids that go in one call.
+  (define (batch ids failed)
     (let* ((count (lambda (id) (hashtable-ref failed id 0)))
            (ids (sort (lambda (a b) (or (< (count a) (count b))
                                         (and (= (count a) (count b)) (< a b))))
-                      (graph-store-unwritten g))))
+                      ids)))
       (if (or (null? ids) (> (count (car ids)) 0))
           (list-head ids (min 1 (length ids)))
           (let ((fresh (filter (lambda (id) (= 0 (count id))) ids)))
@@ -130,15 +142,15 @@
 
   (define (blank? s) (for-all char-whitespace? (string->list s)))
 
-  ;; One call. Returns how many summaries it wrote; 0 when none waits or
-  ;; the call failed.
-  (define (write-once! g client failed)
+  ;; One call, for summaries (waiting g) lists. Returns how many it wrote; 0
+  ;; when none waits or the call failed.
+  (define (write-once! g client failed waiting)
     (let ((ids '()) (count 0))
       (define (fail! id) (hashtable-update! failed id (lambda (n) (+ n 1)) 0))
       (guard (e (#t (warn (error-text e))
                     (for-each fail! ids)
                     count))
-        (set! ids (batch g failed))
+        (set! ids (batch (waiting g) failed))
         (unless (null? ids)
           (let* ((hidden (graph-store-revised-ids g))
                  (answers (or (graph-ask-json client system-prompt
@@ -159,17 +171,40 @@
              ids)))
         count)))
 
-  ;; Splits the graph when enough steps are new, then writes summaries that
-  ;; wait, in up to graph-subgraph-calls-per-turn calls. A call that writes
-  ;; nothing ends the pass. Returns how many it wrote.
+  ;; Writes summaries (waiting g) lists, in up to
+  ;; graph-subgraph-calls-per-turn calls. A call that writes nothing is the
+  ;; last. Returns how many it wrote.
+  (define (write-waiting! g client waiting)
+    (let ((failed (failures-of g)))
+      (let loop ((left graph-subgraph-calls-per-turn) (total 0))
+        (let ((n (if (> left 0) (write-once! g client failed waiting) 0)))
+          (if (= n 0) total (loop (- left 1) (+ total n)))))))
+
+  (define-syntax or-warn
+    (syntax-rules ()
+      ((_ body ...) (guard (e (#t (warn (error-text e)) 0)) body ...))))
+
+  ;; For --segment input. Splits the graph when enough steps are new, then
+  ;; writes summaries that wait. Returns how many it wrote. A split counts as
+  ;; the start of a pass, for a later run with --segment group.
   (define (graph-subgraphs-refresh! g client)
-    (guard (e (#t (warn (error-text e))
-                  0))
+    (or-warn
       (when (>= (graph-store-unsplit-count g) graph-subgraph-every)
-        (graph-subgraph-split! g))
-      (let ((failed (failures-of g)))
-        (let loop ((left graph-subgraph-calls-per-turn) (total 0))
-          (let ((n (if (> left 0) (write-once! g client failed) 0)))
-            (if (= n 0) total (loop (- left 1) (+ total n))))))))
+        (graph-subgraph-split! g)
+        (graph-store-begin-pass! g))
+      (write-waiting! g client graph-store-unwritten)))
+
+  ;; For --segment group. Splits the graph. With summaries on it then begins
+  ;; a pass when one is due, and writes summaries of the pass. Returns how
+  ;; many it wrote.
+  (define (graph-subgraphs-regroup! g client)
+    (or-warn
+      (graph-subgraph-split! g)
+      (if (graph-summaries?)
+          (begin
+            (when (>= (graph-store-steps-since-pass g) graph-subgraph-every)
+              (graph-store-begin-pass! g))
+            (write-waiting! g client graph-store-pass-waiting))
+          0)))
 
   )

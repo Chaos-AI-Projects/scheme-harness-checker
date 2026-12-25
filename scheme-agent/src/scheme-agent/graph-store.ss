@@ -31,6 +31,11 @@
 ;; written since is a group of its own until graph-store-place! or
 ;; graph-store-stay! moves it.
 ;;
+;; Summaries are written in passes, which may be rarer than splits. A pass
+;; is the list of summaries that waited when it began, less those written
+;; since, and it is kept in the file because a process may end in the
+;; middle of one.
+;;
 ;; Edges carry a weight that decays at read time, halving every
 ;; graph-half-life seconds since the edge was last strengthened. Adding
 ;; an edge that exists strengthens it from its decayed weight. Nothing is
@@ -61,6 +66,9 @@
           graph-store-stay!
           graph-store-unwritten
           graph-store-unsplit-count
+          graph-store-begin-pass!
+          graph-store-steps-since-pass
+          graph-store-pass-waiting
           graph-store-revised-ids
           graph-store-revisers
           graph-decayed-weight
@@ -183,6 +191,16 @@
     CREATE INDEX step_group_grp ON step_group(grp);
     PRAGMA user_version = 4;")
 
+  ;; pass holds one row, the greatest node id when the last summary pass
+  ;; began, and pass_summary the summaries it has still to write. In a file
+  ;; from before them every split began a pass.
+  (define add-pass "
+    CREATE TABLE pass (node_id INTEGER NOT NULL);
+    INSERT INTO pass SELECT node_id FROM split;
+    CREATE TABLE pass_summary (node_id INTEGER PRIMARY KEY REFERENCES node(node_id) ON DELETE CASCADE);
+    INSERT INTO pass_summary SELECT node_id FROM node WHERE kind = 'summary' AND pending = 1;
+    PRAGMA user_version = 5;")
+
   ;; Writes the groups that summaries cover, then small, lists of steps
   ;; under their first, then every step in neither as its own.
   (define (write-step-groups! db small)
@@ -230,6 +248,9 @@
             (lambda ()
               (sqlite-exec db add-step-groups)
               (write-step-groups! db '()))))
+        (unless (table? db "pass")
+          (call-with-sqlite-transaction db
+            (lambda () (sqlite-exec db add-pass))))
         (sqlite-exec db "PRAGMA foreign_keys = ON")
         (make-graph path db))))
 
@@ -332,7 +353,8 @@
                (sqlite-run db "INSERT INTO step_group VALUES (?, ?)" (list id id))
                id)))))))
 
-  ;; Replaces a node's description and clears its pending flag. Returns
+  ;; Replaces a node's description and clears its pending flag. A summary
+  ;; leaves the list of the pass, so that one pass writes it once. Returns
   ;; #f when no node has this id.
   (define (graph-store-set-description! g id text)
     (cond ((blank? text)
@@ -341,9 +363,12 @@
            (error 'graph-store-set-description!
                   (format "description is ~a characters; the limit is ~a"
                           (string-length text) graph-description-limit))))
-    (pair? (sqlite-query (graph-db g)
-             "UPDATE node SET description = ?, pending = 0 WHERE node_id = ? RETURNING node_id"
-             (list text id))))
+    (call-with-sqlite-transaction (graph-db g)
+      (lambda ()
+        (sqlite-run (graph-db g) "DELETE FROM pass_summary WHERE node_id = ?" (list id))
+        (pair? (sqlite-query (graph-db g)
+                 "UPDATE node SET description = ?, pending = 0 WHERE node_id = ? RETURNING node_id"
+                 (list text id))))))
 
   ;; -------------------------------------------------------------------------
   ;; Edges and decay
@@ -566,6 +591,24 @@
   (define (graph-store-unsplit-count g)
     (car (ids g "SELECT count(*) FROM node
                  WHERE kind <> 'summary' AND node_id > (SELECT node_id FROM split)")))
+
+  ;; Begins a summary pass: its work is every summary that waits now.
+  (define (graph-store-begin-pass! g)
+    (call-with-sqlite-transaction (graph-db g)
+      (lambda ()
+        (sqlite-exec (graph-db g)
+          "UPDATE pass SET node_id = (SELECT coalesce(max(node_id), 0) FROM node);
+           DELETE FROM pass_summary;
+           INSERT INTO pass_summary SELECT node_id FROM node WHERE kind = 'summary' AND pending = 1"))))
+
+  ;; How many steps were written since the last pass began.
+  (define (graph-store-steps-since-pass g)
+    (car (ids g "SELECT count(*) FROM node
+                 WHERE kind <> 'summary' AND node_id > (SELECT node_id FROM pass)")))
+
+  ;; Ids of the summaries the last pass has still to write.
+  (define (graph-store-pass-waiting g)
+    (ids g "SELECT node_id FROM pass_summary ORDER BY node_id"))
 
   (define (common a b) (length (filter (lambda (x) (memv x b)) a)))
 

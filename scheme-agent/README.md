@@ -139,14 +139,20 @@ again. Writing takes up to two model calls at the end of a turn, each up to
 `group`, a line the user types is recorded as a result of the tool `ask_user`,
 and each step points at the results the model had just received instead of the
 turn's input. Every result and note is also joined to the three earlier ones
-whose descriptions match its own best, if they share at least two topic words. Only
+whose descriptions match its own best, if they share at least three topic words. Only
 what a tool returned is matched, not the form it writes around every result, and
 an error is not matched at all. A step over 1,000 characters is joined once its
 description is written. Each step is also placed in a group as it is recorded:
 the one that a full split would first move it to, given its edges. A step with no
-such edge starts a group, unless it holds fewer than two topic words or still waits
-for its description; then it stays in the group of the step before it. The graph
-keeps every step's group, but nothing reads it yet.
+such edge starts a group, unless it holds fewer than three topic words or still waits
+for its description; then it stays in the group of the step before it.
+
+With `group` the graph is split after every reply, with summaries on or off. A
+split makes no model call. Summaries are written in passes: one begins once 50
+steps are new since the last began, takes the summaries that wait then, and
+works through them after as many replies as it needs. A summary whose group
+changes later waits for the next pass. The graph file keeps the count and the
+list, so a pass goes on in the next process.
 
 `--graph-memory <file>` keeps the graph in a SQLite file. Without it the graph
 is held in memory and ends with the process.
@@ -312,18 +318,23 @@ edges carry a weight that halves every 30 days since it was last strengthened.
   given its edges; `#f` when it has none
 - `(graph-store-stay! g id)` — puts a step in the group of the step before it
 - `(graph-store-summaries g)`, `(graph-store-members g summary-id)`
+- `(graph-store-begin-pass! g)` — makes every summary that waits now the work of a new summary pass
+- `(graph-store-pass-waiting g)`, `(graph-store-steps-since-pass g)` — what the last pass has still
+  to write, and how many steps are new since it began
 
 ### `(scheme-agent graph-subgraph)`
 - `graph-summaries?` — the parameter `--summaries` sets; `#f` until `main.ss` sets it
 - `(graph-subgraph-split! g)` — splits the graph now; no model call
-- `(graph-subgraphs-refresh! g client)` — splits when enough steps are new and writes the
-  summaries that wait
+- `(graph-subgraphs-refresh! g client)` — for `--segment input`: splits when enough steps are new
+  and writes the summaries that wait
+- `(graph-subgraphs-regroup! g client)` — for `--segment group`: splits, begins a pass when enough
+  steps are new, and writes the summaries of the pass
 
 ### `(scheme-agent graph-record)`
 - `graph-segment-group?` — the parameter `--segment` sets; `#f` until `main.ss` sets it
 - `(graph-relate! g id)` — with it on, joins a result or a note to the earlier ones on its topic
 - `(graph-place! g id)` — with it on, gives a step just recorded its group
-- `graph-related-floor` — the parameter for how many topic words a match must share; 2
+- `graph-related-floor` — the parameter for how many topic words a match must share; 3
 
 ### `(scheme-agent graph-context)`
 - `(graph-context-message g input budget)` — returns the message to send, with the turn's

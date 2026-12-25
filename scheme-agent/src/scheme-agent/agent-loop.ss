@@ -197,8 +197,8 @@
          (define (describe!)
            (when input-id
              (graph-describe-pending! g (agent-client agent))
-             (when (graph-summaries?)
-               (graph-subgraphs-refresh! g (agent-client agent)))))
+             (cond ((graph-segment-group?) (graph-subgraphs-regroup! g (agent-client agent)))
+                   ((graph-summaries?) (graph-subgraphs-refresh! g (agent-client agent))))))
          (define (finish msgs content received)
            (let ((text (extract-text-or-thinking content)))
              (when input-id (graph-record-reply! g input-id received text))

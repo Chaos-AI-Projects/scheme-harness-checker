@@ -81,7 +81,9 @@
      (lambda (p)
        (display "Describe each node below.\n" p)
        (for-each (lambda (n)
-                   (format p "\n[~a] ~a\n~a\n" (graph-node-id n) (graph-node-kind n)
+                   ;; A user line recorded as a result is still named an input.
+                   (format p "\n[~a] ~a\n~a\n" (graph-node-id n)
+                           (if (string=? (graph-node-label n) "user") "input" (graph-node-kind n))
                            (cut-body (graph-node-body n))))
                  nodes))))
 

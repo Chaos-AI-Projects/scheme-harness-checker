@@ -106,7 +106,7 @@
        (tools (make-graph-tools g))
        (old (graph-record-input! g "an older input"))
        (input (graph-record-input! g "the deploy port is 8443"))
-       (out (parameterize ((graph-current-input input))
+       (out (parameterize ((graph-current-received (list input)))
               (run tools "memory_note" "text" "deploy port 8443")))
        (id (noted-id out)))
   (assert-true "it says which node it wrote" (starts-with? out "Noted as ["))
@@ -135,7 +135,7 @@
        (tools (make-graph-tools g))
        (_ (graph-record-input! g "something"))
        (id (noted-id (run tools "memory_note" "text" "loose fact"))))
-  (assert-equal "the parameter is unset outside a turn" (graph-current-input) #f)
+  (assert-equal "the parameter is unset outside a turn" (graph-current-received) '())
   (assert-equal "no edge but follows" (filter (lambda (e) (= (car e) id)) (edges g)) '()))
 
 (display "\nTest 5: memory_note refuses blank or missing text and writes nothing\n")
@@ -329,14 +329,34 @@
                   (filter (lambda (e) (= (car e) note)) (edges g))
                   (list (list note second-input "triggered_by" 1.0)
                         (list note (list-ref ids 3) "result_of" 1.0))))
-  (assert-equal "the parameter is unset after the turn" (graph-current-input) #f))
+  (assert-equal "the parameter is unset after the turn" (graph-current-received) '()))
+
+(display "\nTest 14b: with group segmentation a note joins every result the model had just received\n")
+(remove-db path)
+(parameterize ((graph-segment-group? #t))
+  (let* ((client (make-llm-client "fake" base "dummy" 0))
+         (agent (build-agent client "prompt" '() 5 path))
+         (g (agent-graph-store agent)))
+    (script! base (string-append
+                   "[{\"content\": [{\"type\": \"tool_use\", \"id\": \"a\", \"name\": \"memory_get\", \"input\": {\"id\": 1}},"
+                   " {\"type\": \"tool_use\", \"id\": \"b\", \"name\": \"memory_get\", \"input\": {\"id\": 1}}],"
+                   " \"stop_reason\": \"tool_use\"},"
+                   " {\"content\": [{\"type\": \"tool_use\", \"id\": \"n\", \"name\": \"memory_note\","
+                   " \"input\": {\"text\": \"the deploy port is 8443\"}}], \"stop_reason\": \"tool_use\"}]"))
+    (agent-run agent "look twice, then note it")
+    (assert-equal "nodes" (kinds g)
+                  '("tool_result" "tool_call" "tool_call" "tool_result" "tool_result"
+                    "tool_call" "note" "tool_result" "reply"))
+    (assert-equal "the note's edges: both results and its call, not the user line"
+                  (filter (lambda (e) (= (car e) 7)) (edges g))
+                  '((7 4 "triggered_by" 1.0) (7 5 "triggered_by" 1.0) (7 6 "result_of" 1.0)))))
 
 (display "\nTest 15: the parameter is unset after a turn that raises\n")
 (remove-db path)
 (let* ((client (make-llm-client "fake" "http://127.0.0.1:1" "dummy" 0))
        (agent (build-agent client "prompt" '() 5 path)))
   (guard (e (#t #f)) (agent-run agent "a turn that cannot reach the model"))
-  (assert-equal "unset" (graph-current-input) #f))
+  (assert-equal "unset" (graph-current-received) '()))
 
 (display "\nTest 16: a note joins its own call by result_of when graph-current-call is set\n")
 (remove-db path)

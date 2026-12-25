@@ -8,8 +8,9 @@
 ;; A note never changes. A note that corrects an older one names it in
 ;; revises, which adds a revises edge from the new note to the old one;
 ;; the context builder and memory_search then leave the old note out.
-;; A note joins the input of the turn that wrote it by a triggered_by
-;; edge, read from graph-current-input, and the call that wrote it by a
+;; A note joins the input of the turn that wrote it, or the results the
+;; model had just received, by triggered_by edges, read from
+;; graph-current-received, and the call that wrote it by a
 ;; result_of edge, read from graph-current-call. A revision hides that
 ;; call too, since its input holds the old text. None of the tools adds a recalled
 ;; edge: those are the context builder's, and more of them would crowd
@@ -200,10 +201,9 @@
        (else
         (let* ((body (if source (string-append text "\n\nSource: " source) text))
                (id (graph-store-add-node! g "note" body))
-               (input-id (graph-current-input))
                (call-id (graph-current-call)))
-          (when input-id
-            (graph-store-add-edge! g id input-id "triggered_by" 1.0))
+          (for-each (lambda (r) (graph-store-add-edge! g id r "triggered_by" 1.0))
+                    (graph-current-received))
           (when call-id
             (graph-store-add-edge! g id call-id "result_of" 1.0))
           (when old

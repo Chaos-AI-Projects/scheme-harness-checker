@@ -284,10 +284,12 @@
 (let* ((g (make-graph-store path))
        (in (graph-record-input! g "q"))
        (calls (list (cons "k" in))))
-  (graph-record-results! g calls
+  (assert-equal "the new ids are returned, in order"
+   (graph-record-results! g calls
     (list (vector (cons "type" "tool_result") (cons "tool_use_id" "k")
                   (cons "content" (list (vector (cons "type" "text") (cons "text" "hi")))))
           (vector (cons "type" "tool_result") (cons "tool_use_id" "gone") (cons "content" "orphan"))))
+   '(2 3))
   (assert-equal "non-string content is stored as JSON" (cadr (bodies g))
                 "[{\"type\": \"text\", \"text\": \"hi\"}]")
   (assert-equal "an unknown call id is written without an edge" (caddr (bodies g)) "orphan")
@@ -303,6 +305,74 @@
                   (cons "content" "Error: tool not found: ask_user") (cons "is_error" #t))))
   (assert-equal "an answer is, an error is a plain result"
                 (map (lambda (id) (graph-node-label (graph-store-get g id))) '(2 3)) '("user" "result")))
+
+(display "\nTest 12: with group segmentation a user line is an ask_user result\n")
+(assert-equal "off unless set" (graph-segment-group?) #f)
+(parameterize ((graph-segment-group? #t))
+  (let* ((g (make-graph-store ":memory:"))
+         (old (graph-store-add-node! g "input" "the staging port"))
+         (fetched (graph-store-add-node! g "tool_result" "staging port staging port" #f "read_file"))
+         (a (graph-record-input! g "staging port?"))
+         (b (graph-record-input! g "that port again"))
+         (node (graph-store-get g a)))
+    (assert-equal "kind" (graph-node-kind node) "tool_result")
+    (assert-equal "source" (graph-node-source node) "ask_user")
+    (assert-equal "body" (graph-node-body node) "staging port?")
+    (assert-equal "shown as the user's" (graph-node-label node) "user")
+    (assert-equal "related to an older input" (graph-store-edge-weight g a old "related") 1.0)
+    (assert-true "and to an earlier user line" (graph-store-edge-weight g b a "related"))
+    (assert-equal "not to another tool's result" (graph-store-edge-weight g a fetched "related") #f)))
+(let* ((g (make-graph-store ":memory:"))
+       (a (graph-store-add-node! g "tool_result" "staging port" #f "ask_user"))
+       (b (graph-record-input! g "staging port?")))
+  (assert-equal "without it, an input" (graph-node-kind (graph-store-get g b)) "input")
+  (assert-equal "which still finds a user line" (graph-store-edge-weight g b a "related") 1.0))
+
+(define two-rounds
+  (string-append
+   "[{\"content\": [{\"type\": \"text\", \"text\": \"Both.\"},"
+   " {\"type\": \"tool_use\", \"id\": \"x\", \"name\": \"lookup\", \"input\": {}},"
+   " {\"type\": \"tool_use\", \"id\": \"y\", \"name\": \"boom\", \"input\": {}}], \"stop_reason\": \"tool_use\"},"
+   " {\"content\": [{\"type\": \"text\", \"text\": \"Again.\"},"
+   " {\"type\": \"tool_use\", \"id\": \"z\", \"name\": \"lookup\", \"input\": {}}], \"stop_reason\": \"tool_use\"},"
+   " {\"content\": [{\"type\": \"text\", \"text\": \"Done.\"}], \"stop_reason\": \"end_turn\"}]"))
+
+(display "\nTest 13: with group segmentation each step points at the results just received\n")
+(parameterize ((graph-segment-group? #t))
+  (let* ((g (make-graph-store ":memory:"))
+         (agent (make-agent (make-llm-client "fake" base "dummy" 0) "prompt" tools 5 g)))
+    (script! base two-rounds)
+    (assert-equal "the reply" (agent-run agent "port?") "Done.")
+    (assert-equal "kinds" (kinds g)
+                  '("tool_result" "reasoning" "tool_call" "tool_call" "tool_result" "tool_result"
+                    "reasoning" "tool_call" "tool_result" "reply"))
+    (assert-equal "edges" (edges g)
+                  '((2 1 "triggered_by")
+                    (3 1 "triggered_by") (3 2 "triggered_by") (4 1 "triggered_by") (4 2 "triggered_by")
+                    (5 3 "result_of") (6 4 "result_of")
+                    (7 5 "triggered_by") (7 6 "triggered_by")
+                    (8 5 "triggered_by") (8 6 "triggered_by") (8 7 "triggered_by")
+                    (9 8 "result_of")
+                    (10 1 "result_of") (10 9 "triggered_by")))))
+
+(display "\nTest 14: with group segmentation a direct reply joins its user line both ways\n")
+(parameterize ((graph-segment-group? #t))
+  (let* ((g (make-graph-store ":memory:"))
+         (seen (graph-store-add-node! g "note" "seen"))
+         (agent (make-agent (make-llm-client "fake" base "dummy" 0) "prompt" tools 5 g)))
+    (script! base "[]")
+    (agent-run-with-history agent (list (make-message "user" "hi")) "hi" (list seen))
+    (assert-equal "edges" (edges g)
+                  '((2 1 "recalled") (3 2 "result_of") (3 2 "triggered_by")))))
+
+(display "\nTest 15: a message that asks for tools but names none leaves the received results as they were\n")
+(parameterize ((graph-segment-group? #t))
+  (let* ((g (make-graph-store ":memory:"))
+         (agent (make-agent (make-llm-client "fake" base "dummy" 0) "prompt" tools 5 g)))
+    (script! base "[{\"content\": [{\"type\": \"text\", \"text\": \"Hm.\"}], \"stop_reason\": \"tool_use\"}]")
+    (agent-run agent "hi")
+    (assert-equal "edges" (edges g)
+                  '((2 1 "triggered_by") (3 1 "result_of") (3 1 "triggered_by")))))
 
 (display "\nTest 11: an agent without a graph store writes nothing\n")
 (remove-db path)

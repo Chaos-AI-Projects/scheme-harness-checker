@@ -172,8 +172,9 @@
   ;; input. It defaults to the last message's content when that is a
   ;; string. A turn that ends on the model's own text records a reply; a
   ;; turn cut off by max-iterations records none, because no model wrote
-  ;; that text as an answer. recalled lists the ids of the nodes the
-  ;; context builder put in this turn's context; the input gets a
+  ;; that text as an answer. graph-record.ss says what each step points at,
+  ;; and how graph-segment-group? changes it. recalled lists the ids of the
+  ;; nodes the context builder put in this turn's context; the input gets a
   ;; recalled edge of weight 1 to each, which strengthens an edge that
   ;; already joins the pair. Once the turn has ended, either way, a
   ;; few extra calls ask the model to describe the graph's long nodes
@@ -198,17 +199,16 @@
              (graph-describe-pending! g (agent-client agent))
              (when (graph-summaries?)
                (graph-subgraphs-refresh! g (agent-client agent)))))
-         (define (finish msgs content)
+         (define (finish msgs content received)
            (let ((text (extract-text-or-thinking content)))
-             (when input-id (graph-record-reply! g input-id text))
+             (when input-id (graph-record-reply! g input-id received text))
              (describe!)
              (values text (append msgs (list (make-message "assistant" content))))))
          (when input-id
            (for-each (lambda (id) (graph-store-add-edge! g input-id id "recalled" 1.0))
                      recalled))
-         ;; Tools read the turn's input id from graph-current-input.
-         (parameterize ((graph-current-input input-id))
-         (let loop ((msgs messages) (iterations 0))
+         ;; received is what the coming response points at in the graph.
+         (let loop ((msgs messages) (iterations 0) (received (if input-id (list input-id) '())))
            (if (>= iterations (agent-max-iterations agent))
                ;; Budget exhausted — return best-available accumulated assistant text
                (begin
@@ -222,19 +222,23 @@
                    ((or (not (string? stop-reason))
                         (string=? stop-reason "end_turn")
                         (string=? stop-reason "stop"))
-                    (finish msgs content))
+                    (finish msgs content received))
                    ;; Tool use — dispatch and loop
                    ((string=? stop-reason "tool_use")
                     (let* ((tool-use-blocks (extract-tool-use-blocks content))
                            (calls (and input-id
-                                       (graph-record-calls! g input-id content tool-use-blocks)))
-                           (tool-results (dispatch-in-order agent calls tool-use-blocks))
+                                       (graph-record-calls! g received content tool-use-blocks)))
+                           ;; Tools read graph-current-received.
+                           (tool-results (parameterize ((graph-current-received received))
+                                           (dispatch-in-order agent calls tool-use-blocks)))
                            (assistant-msg (make-message "assistant" content))
                            (result-msg (make-tool-result-message tool-results))
-                           (new-msgs (append msgs (list assistant-msg result-msg))))
-                      (when input-id (graph-record-results! g calls tool-results))
-                      (loop new-msgs (+ iterations 1))))
+                           (new-msgs (append msgs (list assistant-msg result-msg)))
+                           (result-ids (if input-id
+                                           (graph-record-results! g calls tool-results)
+                                           '())))
+                      (loop new-msgs (+ iterations 1) (graph-next-received received result-ids))))
                    ;; Unknown stop reason — return whatever text we have (fall back to thinking)
-                   (else (finish msgs content)))))))))))
+                   (else (finish msgs content received))))))))))
 
   )

@@ -381,7 +381,8 @@
   ;; at most k, as (id . score) pairs. bm25 is negative for a match, so
   ;; the score is its negation and higher is better. Given a kind, only
   ;; nodes of that kind are searched; the symbol step stands for every
-  ;; kind but summary.
+  ;; kind but summary, and user for what the user typed: an input, or a
+  ;; result of the ask_user tool.
   (define graph-store-search
     (case-lambda
       ((g text k) (graph-store-search g text k #f))
@@ -394,9 +395,11 @@
                       (sqlite-query (graph-db g)
                         "SELECT node_fts.rowid, bm25(node_fts) FROM node_fts
                            JOIN node ON node.node_id = node_fts.rowid
-                         WHERE node_fts MATCH ?1 AND (node.kind = ?2 OR (?2 = 'step' AND node.kind <> 'summary'))
+                         WHERE node_fts MATCH ?1 AND (node.kind = ?2 OR (?2 = 'step' AND node.kind <> 'summary')
+                                OR (?2 = 'user' AND (node.kind = 'input' OR
+                                      (node.kind = 'tool_result' AND node.source = 'ask_user'))))
                          ORDER BY bm25(node_fts), node_fts.rowid LIMIT ?3"
-                        (list q (if (eq? kind 'step) "step" kind) (max k 0)))
+                        (list q (if (symbol? kind) (symbol->string kind) kind) (max k 0)))
                       (sqlite-query (graph-db g)
                         "SELECT rowid, bm25(node_fts) FROM node_fts WHERE node_fts MATCH ?
                          ORDER BY bm25(node_fts), rowid LIMIT ?"

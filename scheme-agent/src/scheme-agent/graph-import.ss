@@ -152,7 +152,8 @@
   ;; holding tool_result blocks becomes tool_result nodes, another user
   ;; message is an input and another assistant message a reply. Before the
   ;; first input there is no input to join, so those nodes go in without
-  ;; their triggered_by and result_of edges to it. Conversations carry no
+  ;; their triggered_by and result_of edges to it. received is what the next
+  ;; assistant message points at, as in the loop. Conversations carry no
   ;; times, so the nodes take the time of the import. Returns the number
   ;; of nodes written.
   (define (graph-import-conversation! g file)
@@ -160,29 +161,30 @@
 
   (define (write-conversation! g msgs)
     (let ((before (graph-store-count g)))
-      (let loop ((msgs msgs) (input #f) (calls '()))
+      (let loop ((msgs msgs) (input #f) (received '()) (calls '()))
         (unless (null? msgs)
           (let* ((m (car msgs))
                  (role (json-ref m "role" ""))
                  (content (json-ref m "content" "")))
             (cond
              ((and (string=? role "user") (pair? (blocks-of "tool_result" content)))
-              (graph-record-results! g calls (blocks-of "tool_result" content))
-              (loop (cdr msgs) input calls))
+              (let ((ids (graph-record-results! g calls (blocks-of "tool_result" content))))
+                (loop (cdr msgs) input (graph-next-received received ids) calls)))
              ((string=? role "user")
-              (loop (cdr msgs) (graph-record-input! g (input-text content)) '()))
+              (let ((id (graph-record-input! g (input-text content))))
+                (loop (cdr msgs) id (list id) '())))
              ((and (string=? role "assistant") (pair? (blocks-of "tool_use" content)))
-              (loop (cdr msgs) input
+              (loop (cdr msgs) input received
                     (if input
-                        (graph-record-calls! g input (as-list content)
+                        (graph-record-calls! g received (as-list content)
                                              (blocks-of "tool_use" content))
                         (calls-without-input! g (blocks-of "tool_use" content)))))
              ((string=? role "assistant")
               (if input
-                  (graph-record-reply! g input (reply-text content))
+                  (graph-record-reply! g input received (reply-text content))
                   (graph-store-add-node! g "reply" (reply-text content)))
-              (loop (cdr msgs) input calls))
-             (else (loop (cdr msgs) input calls))))))
+              (loop (cdr msgs) input received calls))
+             (else (loop (cdr msgs) input received calls))))))
       (- (graph-store-count g) before)))
 
   ;; tool_call nodes for calls made before any input, as the alist

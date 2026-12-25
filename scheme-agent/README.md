@@ -135,6 +135,11 @@ summaries over it, and any that wait to be rewritten, until they are written
 again. Writing takes up to two model calls at the end of a turn, each up to
 120 s, and the REPL prints the turn's reply only after them.
 
+`--segment group` is an experiment, and `--segment input` is the default. With
+`group`, a line the user types is recorded as a result of the tool `ask_user`,
+and each step points at the results the model had just received instead of the
+turn's input.
+
 `--graph-memory <file>` keeps the graph in a SQLite file. Without it the graph
 is held in memory and ends with the process.
 
@@ -289,7 +294,7 @@ edges carry a weight that halves every 30 days since it was last strengthened.
 - `(graph-store-add-edge! g src dst kind weight)` — adds an edge, or strengthens the one there
 - `(graph-store-get g id)`, `(graph-store-count g)`, `(graph-store-newest g n)`
 - `(graph-store-search g text k [kind])` — keyword search over descriptions, `(id . score)` pairs;
-  the symbol `step` as kind leaves summaries out
+  the symbol `step` as kind leaves summaries out, and `user` keeps only what the user typed
 - `(graph-store-set-groups! g groups)` — makes the summary nodes cover these lists of node ids
 - `(graph-store-summaries g)`, `(graph-store-members g summary-id)`
 
@@ -298,6 +303,9 @@ edges carry a weight that halves every 30 days since it was last strengthened.
 - `(graph-subgraph-split! g)` — splits the graph now; no model call
 - `(graph-subgraphs-refresh! g client)` — splits when enough steps are new and writes the
   summaries that wait
+
+### `(scheme-agent graph-record)`
+- `graph-segment-group?` — the parameter `--segment` sets; `#f` until `main.ss` sets it
 
 ### `(scheme-agent graph-context)`
 - `(graph-context-message g input budget)` — returns the message to send, with the turn's

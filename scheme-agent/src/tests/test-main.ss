@@ -123,6 +123,13 @@
     (sqlite-close db)
     (map (lambda (r) (vector-ref r 0)) rows)))
 
+;; The kind of every node in the graph file, in order.
+(define (node-kinds path)
+  (let* ((db (sqlite-open path))
+         (rows (sqlite-query db "SELECT kind FROM node ORDER BY node_id" '())))
+    (sqlite-close db)
+    (map (lambda (r) (vector-ref r 0)) rows)))
+
 ;; Fifty-two inputs, each related to the first, in a new graph file.
 (define (make-unsplit-graph!)
   (remove-db graph-path)
@@ -279,6 +286,23 @@
   (assert-true "and the next process has it in context"
                (contains? (sent-with base "")
                           (string-append graph-context-index-header "[57 summary] the garden log\n")))
+
+  (display "\nTest 9: --segment group records a user line as an ask_user result\n")
+  (for-each
+   (lambda (flag expected)
+     (remove-db graph-path)
+     (run-main-with base (string-append flag " --graph-memory " graph-path) "hello\n")
+     (assert-equal (string-append "kinds with '" flag "'") (node-kinds graph-path) expected))
+   '("" "--segment input" "--segment group")
+   '(("input" "reply") ("input" "reply") ("tool_result" "reply")))
+  (make-sources!)
+  (remove-db graph-path)
+  (run-main base (string-append "--segment group --graph-memory " graph-path " --load " conv-path))
+  (assert-equal "an import follows the flag too" (car (node-kinds graph-path)) "tool_result")
+  (assert-true "any other value is refused"
+               (contains? (run-main base "--segment turn")
+                          "Error: --segment must be input or group, got: turn"))
+  (assert-equal "and exits 1" (main-status base "--segment turn") 1)
 
   (remove-db mem-path)
   (when (file-exists? conv-path) (delete-file conv-path))

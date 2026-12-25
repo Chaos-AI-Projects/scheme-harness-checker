@@ -18,6 +18,9 @@
 ;;   --summaries on|off      Split the graph into groups at the end of a turn, have the model
 ;;                           write each a short summary, and build the context from the
 ;;                           summaries and the steps the turn's words reach (default: on)
+;;   --segment input|group   How the graph records what the user types: as an input that every
+;;                           step of its turn points at, or as a result of the tool ask_user,
+;;                           with each step pointing at the results before it (default: input)
 ;;
 ;; Import of files that earlier versions of the agent saved. These need
 ;; --graph-memory, and are refused when that graph already holds nodes:
@@ -31,6 +34,7 @@
         (scheme-agent agent-loop)
         (scheme-agent agent-setup)
         (scheme-agent graph-store)
+        (scheme-agent graph-record)
         (scheme-agent graph-subgraph)
         (scheme-agent graph-import)
         (scheme-agent sqlite)
@@ -92,6 +96,7 @@
                       (and lf (cdr lf))))
          (graph-path (cdr (assoc "graph-memory" args)))
          (summaries (cdr (assoc "summaries" args)))
+         (segment (cdr (assoc "segment" args)))
          (in-memory? (member graph-path '(":memory:" "")))  ; SQLite saves neither
          (system-prompt (if system-prompt-file
                             (call-with-input-file system-prompt-file
@@ -104,6 +109,13 @@
       (newline)
       (exit 1))
     (graph-summaries? (string=? summaries "on"))
+
+    (unless (member segment '("input" "group"))
+      (display "Error: --segment must be input or group, got: ")
+      (display segment)
+      (newline)
+      (exit 1))
+    (graph-segment-group? (string=? segment "group"))
 
     ;; --memory, --kb and --load name old records to import into the graph.
     ;; Only a graph with no nodes takes them. A graph in memory

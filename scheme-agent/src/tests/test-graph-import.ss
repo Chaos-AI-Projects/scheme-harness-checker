@@ -7,6 +7,7 @@
 
 (import (chezscheme)
         (scheme-agent graph-store)
+        (scheme-agent graph-record)
         (scheme-agent graph-import)
         (scheme-agent llm-client)
         (scheme-agent sqlite)
@@ -164,6 +165,19 @@
   (assert-equal "second reply not joined to the first input" (edge? g (id 6) (id 0) "result_of") #f)
   (assert-equal "second input related to the first" (edge? g (id 5) (id 0) "related") #t))
 
+(display "\nTest 4b: with group segmentation the import records as the loop would\n")
+(let ((g (fresh-graph)))
+  (parameterize ((graph-segment-group? #t)) (graph-import-conversation! g conv-path))
+  (let ((id (lambda (i) (graph-node-id (list-ref (nodes g) i)))))
+    (assert-equal "user lines are results" (map graph-node-kind (nodes g))
+                  '("tool_result" "reasoning" "tool_call" "tool_result" "reply" "tool_result" "reply"))
+    (assert-equal "reasoning triggered_by the user line" (edge? g (id 1) (id 0) "triggered_by") #t)
+    (assert-equal "the reply triggered_by the tool's result" (edge? g (id 4) (id 3) "triggered_by") #t)
+    (assert-equal "and not by the user line" (edge? g (id 4) (id 0) "triggered_by") #f)
+    (assert-equal "which it answers" (edge? g (id 4) (id 0) "result_of") #t)
+    (assert-equal "the next reply triggered_by the next user line" (edge? g (id 6) (id 5) "triggered_by") #t)
+    (assert-equal "and by nothing older" (edge? g (id 6) (id 3) "triggered_by") #f)))
+
 (display "\nTest 5: an assistant message before any input is kept without input edges\n")
 (write-conversation-file!
  (list (make-message "assistant" (list (block (cons "type" "text") (cons "text" "Hello there."))))
@@ -175,6 +189,16 @@
   (assert-equal "both kept" n 2)
   (assert-equal "the call carries its tool's name" (map graph-node-source (nodes g)) '(#f "rest_api"))
   (assert-equal "kinds" (map graph-node-kind (nodes g)) '("reply" "tool_call")))
+
+(display "\nTest 5a: a message of another role is passed over\n")
+(write-conversation-file!
+ (list (make-message "user" "Hi")
+       (make-message "system" "Be brief.")
+       (make-message "assistant" "Hello.")))
+(let ((g (fresh-graph)))
+  (graph-import-conversation! g conv-path)
+  (assert-equal "the reply still joins the input" (edge? g 2 1 "result_of") #t)
+  (assert-equal "bodies" (map graph-node-body (nodes g)) '("Hi" "Hello.")))
 
 (display "\nTest 5b: replies read as the live loop records them\n")
 (write-conversation-file!

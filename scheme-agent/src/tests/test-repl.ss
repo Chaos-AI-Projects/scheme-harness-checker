@@ -89,7 +89,8 @@
     (assert-equal "default endpoint" (assoc "endpoint" args) '("endpoint" . "http://127.0.0.1:11434"))
     (assert-equal "default max-iterations" (assoc "max-iterations" args) '("max-iterations" . "10"))
     (assert-equal "default graph-memory" (assoc "graph-memory" args) '("graph-memory" . ":memory:"))
-    (assert-equal "default summaries" (assoc "summaries" args) '("summaries" . "on")))
+    (assert-equal "default summaries" (assoc "summaries" args) '("summaries" . "on"))
+    (assert-equal "default segment" (assoc "segment" args) '("segment" . "input")))
 
   ;; -----------------------------------------------------------------------
   ;; Test 4: default-system-prompt

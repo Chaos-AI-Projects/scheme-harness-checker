@@ -136,6 +136,17 @@
     (assert-true "the system prompt shows the reply's shape"
                  (string-contains (json-ref req "system" "") "{\"12\": \"...\"}"))))
 
+(display "\nTest 2a: a long line the user typed is an input to the describer, recorded either way\n")
+(let* ((g (make-graph-store ":memory:"))
+       (a (graph-store-add-node! g "input" (long-body "alpha" 1001)))
+       (b (graph-store-add-node! g "tool_result" (long-body "beta" 1001) #f "ask_user"))
+       (c (graph-store-add-node! g "tool_result" (long-body "gamma" 1001) #f "read_file")))
+  (script-texts! "{\"1\": \"a\", \"2\": \"b\", \"3\": \"c\"}")
+  (graph-describe-pending! g client)
+  (assert-true "an input" (string-contains (last-prompt) "[1] input\nalpha"))
+  (assert-true "an ask_user result" (string-contains (last-prompt) "[2] input\nbeta"))
+  (assert-true "another tool's result" (string-contains (last-prompt) "[3] tool_result\ngamma")))
+
 (display "\nTest 2b: the limits on a turn's describe calls\n")
 (assert-equal "ten nodes per call" graph-describe-batch-limit 10)
 (assert-equal "40000 body characters per call" graph-describe-call-limit 40000)

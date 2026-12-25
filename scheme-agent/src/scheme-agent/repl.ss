@@ -82,7 +82,8 @@
                       ;; SQLite's name for a database in memory: nothing is
                       ;; saved unless a file is named.
                       ("graph-memory" . ":memory:")
-                      ("summaries" . "on"))))
+                      ("summaries" . "on")
+                      ("segment" . "input"))))
       (let loop ((rest args) (result defaults))
         (if (or (null? rest) (null? (cdr rest)))
             result

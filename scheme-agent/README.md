@@ -138,7 +138,11 @@ again. Writing takes up to two model calls at the end of a turn, each up to
 `--segment group` is an experiment, and `--segment input` is the default. With
 `group`, a line the user types is recorded as a result of the tool `ask_user`,
 and each step points at the results the model had just received instead of the
-turn's input.
+turn's input. Every result and note is also joined to the three earlier ones
+whose descriptions match its own best, if they share at least two topic words. Only
+what a tool returned is matched, not the form it writes around every result, and
+an error is not matched at all. A step over 1,000 characters is joined once its
+description is written.
 
 `--graph-memory <file>` keeps the graph in a SQLite file. Without it the graph
 is held in memory and ends with the process.
@@ -294,7 +298,8 @@ edges carry a weight that halves every 30 days since it was last strengthened.
 - `(graph-store-add-edge! g src dst kind weight)` — adds an edge, or strengthens the one there
 - `(graph-store-get g id)`, `(graph-store-count g)`, `(graph-store-newest g n)`
 - `(graph-store-search g text k [kind])` — keyword search over descriptions, `(id . score)` pairs;
-  the symbol `step` as kind leaves summaries out, and `user` keeps only what the user typed
+  the symbol `step` as kind leaves summaries out, `user` keeps only what the user typed, and
+  `topic` keeps inputs, tool results and notes
 - `(graph-store-set-groups! g groups)` — makes the summary nodes cover these lists of node ids
 - `(graph-store-summaries g)`, `(graph-store-members g summary-id)`
 
@@ -306,6 +311,8 @@ edges carry a weight that halves every 30 days since it was last strengthened.
 
 ### `(scheme-agent graph-record)`
 - `graph-segment-group?` — the parameter `--segment` sets; `#f` until `main.ss` sets it
+- `(graph-relate! g id)` — with it on, joins a result or a note to the earlier ones on its topic
+- `graph-related-floor` — the parameter for how many topic words a match must share; 2
 
 ### `(scheme-agent graph-context)`
 - `(graph-context-message g input budget)` — returns the message to send, with the turn's

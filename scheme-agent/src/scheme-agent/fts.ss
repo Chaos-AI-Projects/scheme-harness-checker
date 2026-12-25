@@ -1,10 +1,12 @@
 ;; fts.ss
 ;; FTS5 query quoting, and taking a ranking's first k, for the graph
-;; search. fts-topic-words drops the words that name no topic.
+;; search. fts-topic-words drops the words that name no topic, and
+;; fts-topic-tokens splits text further, into runs of letters and digits.
 
 (library (scheme-agent fts)
   (export fts-query
           fts-topic-words
+          fts-topic-tokens
           take-at-most)
   (import (chezscheme)
           (scheme-agent util))
@@ -77,5 +79,21 @@
       (cond ((null? cs) (string-join (reverse (flush)) " "))
             ((char-whitespace? (car cs)) (loop (cdr cs) '() (flush)))
             (else (loop (cdr cs) (cons (car cs) word) words)))))
+
+  ;; text's distinct runs of letters and digits that are not stopwords, in
+  ;; lower case, in order. Counting whole words instead would make one word
+  ;; of a line of compact JSON.
+  (define (fts-topic-tokens text)
+    (let ((seen (make-hashtable string-hash string=?)))
+      (let loop ((cs (string->list text)) (run '()) (tokens '()))
+        (define (flush)
+          (let ((t (string-downcase (list->string (reverse run)))))
+            (if (or (null? run) (hashtable-ref stopwords t #f) (hashtable-ref seen t #f))
+                tokens
+                (begin (hashtable-set! seen t #t) (cons t tokens)))))
+        (cond ((null? cs) (reverse (flush)))
+              ((or (char-alphabetic? (car cs)) (char-numeric? (car cs)))
+               (loop (cdr cs) (cons (car cs) run) tokens))
+              (else (loop (cdr cs) '() (flush)))))))
 
   )

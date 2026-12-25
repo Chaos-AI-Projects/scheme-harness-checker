@@ -142,6 +142,18 @@
                 (string-length (graph-node-description (car (nodes g))))
                 graph-description-limit))
 
+(display "\nTest 3b: with group segmentation an imported note is related by its description\n")
+(make-kb-file!)
+(let ((db (sqlite-open kb-path)))
+  (sqlite-run db "UPDATE entry SET topic = 'Old ollama ports' WHERE topic = 'Quokka facts'" '())
+  (sqlite-close db))
+(let ((g (fresh-graph)))
+  (graph-import-kb! g kb-path)
+  (assert-equal "not without it" (edge? g 2 1 "related") #f))
+(let ((g (fresh-graph)))
+  (parameterize ((graph-segment-group? #t)) (graph-import-kb! g kb-path))
+  (assert-equal "the topics match, though the bodies do not" (edge? g 2 1 "related") #t))
+
 (display "\nTest 4: a saved conversation becomes the nodes the loop would record\n")
 (make-conversation-file!)
 (let* ((g (fresh-graph))

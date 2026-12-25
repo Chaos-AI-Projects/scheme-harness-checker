@@ -30,6 +30,7 @@
           graph-ask-json)
   (import (chezscheme)
           (scheme-agent graph-store)
+          (scheme-agent graph-record)
           (scheme-agent llm-client)
           (scheme-agent http)
           (chaos json))
@@ -227,7 +228,8 @@
                                (begin
                                  (graph-store-set-description! g (graph-node-id n) text)
                                  (hashtable-delete! (describe-state-failed st) (graph-node-id n))
-                                 (set! count (+ count 1)))
+                                 (set! count (+ count 1))
+                                 (graph-relate! g (graph-node-id n)))
                                (failed! st n))))
                        nodes)
                       (values count (and (> count 0) (never-failed-left? g st)))))))))))

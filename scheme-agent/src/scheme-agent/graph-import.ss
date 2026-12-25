@@ -65,6 +65,7 @@
                  (id (graph-store-add-node! g "note" (car note) (cadr note))))
             (when (caddr note)
               (graph-store-set-description! g id (caddr note)))
+            (graph-relate! g id)
             (loop (cdr notes) (+ n 1))))))
 
   ;; Each memory row as a note, oldest first.

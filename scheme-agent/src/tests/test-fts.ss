@@ -36,5 +36,11 @@
 (assert-equal "every kind of space splits" (fts-topic-words "tulips\nthe\troses") "tulips roses")
 (assert-equal "blank text" (fts-topic-words " ") "")
 
+(display "\nTest 4: fts-topic-tokens gives the distinct runs of letters and digits that name a topic\n")
+(assert-equal "compact JSON splits, case folds, a repeat counts once"
+              (fts-topic-tokens "{\"Port\":6543,\"host\":\"db1\"} is the port") '("port" "6543" "host" "db1"))
+(assert-equal "the last run counts, stopwords do not" (fts-topic-tokens "I'm at the W-100") '("w" "100"))
+(assert-equal "blank text" (fts-topic-tokens " -- ") '())
+
 (test-summary)
 (test-exit)

@@ -13,6 +13,9 @@
           agent-graph-store
           agent-run
           agent-run-with-history
+          make-live-conversation
+          agent-run-live
+          graph-boundary-min-gap
           ;; Helpers exported for testing
           extract-text-from-content
           extract-thinking-from-content
@@ -26,7 +29,9 @@
           (scheme-agent graph-record)
           (scheme-agent graph-describe)
           (scheme-agent graph-subgraph)
-          (scheme-agent util))
+          (scheme-agent graph-context)
+          (scheme-agent util)
+          (chaos json))
 
   ;; -------------------------------------------------------------------------
   ;; Agent record
@@ -164,6 +169,59 @@
   ;; Agent loop with external history management
   ;; -------------------------------------------------------------------------
 
+  ;; Calls the model and runs the tools it asks for, until it answers or
+  ;; has been called max-iterations times. Returns the text of the answer, the
+  ;; messages before it, and its content, or #f for that when the budget ran
+  ;; out; the text is then the best the model said on the way.
+  ;;
+  ;; step is the graph's id of the user line being worked on, or #f to
+  ;; record nothing. said holds the messages whose text counts as said on the
+  ;; way. After each round of tools, (advance msgs new ids) returns the
+  ;; messages for the next call: msgs are those of the last call, new the
+  ;; model's message and the results, and ids the results' steps.
+  (define (run-loop agent step messages said advance)
+    (define g (and step (agent-graph-store agent)))
+    (let loop ((msgs messages)
+               (said said)
+               (iterations 0)
+               ;; What the coming response points at in the graph.
+               (received (if step (list step) '())))
+      (if (>= iterations (agent-max-iterations agent))
+          (values (extract-last-assistant-text said) msgs #f)
+          (let* ((resp (call-llm agent msgs))
+                 (content (response-content resp))
+                 (stop-reason (response-stop-reason resp)))
+            (if (equal? stop-reason "tool_use")
+                (let* ((tool-use-blocks (extract-tool-use-blocks content))
+                       (calls (and g (graph-record-calls! g received content tool-use-blocks)))
+                       ;; Tools read graph-current-received.
+                       (tool-results (parameterize ((graph-current-received received))
+                                       (dispatch-in-order agent calls tool-use-blocks)))
+                       (assistant-msg (make-message "assistant" content))
+                       (result-ids (if g (graph-record-results! g calls tool-results) '())))
+                  (loop (advance msgs (list assistant-msg (make-tool-result-message tool-results)) result-ids)
+                        (append said (list assistant-msg))
+                        (+ iterations 1)
+                        (graph-next-received received result-ids)))
+                ;; An answer, or a stop the loop does not know: the text is
+                ;; what there is, or the thinking when there is none.
+                (let ((text (extract-text-or-thinking content)))
+                  (when g (graph-record-reply! g step received text))
+                  (values text msgs content)))))))
+
+  ;; What the graph needs once the work on a user line has ended, however it
+  ;; ended: descriptions for long nodes (graph-describe.ss) and groups and
+  ;; summaries (graph-subgraph.ss). There is no model call when nothing is
+  ;; pending, and a failed one leaves the turn's result intact.
+  (define (tidy-graph! agent)
+    (let ((g (agent-graph-store agent)))
+      (graph-describe-pending! g (agent-client agent))
+      (cond ((graph-segment-group?) (graph-subgraphs-regroup! g (agent-client agent)))
+            ((graph-summaries?) (graph-subgraphs-refresh! g (agent-client agent))))))
+
+  (define (recall! g id recalled)
+    (for-each (lambda (r) (graph-store-add-edge! g id r "recalled" 1.0)) recalled))
+
   ;; Run the agent loop with a pre-built messages list.
   ;; Returns two values: final-text and updated-messages (including assistant
   ;; response and any tool exchange messages appended).
@@ -176,11 +234,7 @@
   ;; and how graph-segment-group? changes it. recalled lists the ids of the
   ;; nodes the context builder put in this turn's context; the input gets a
   ;; recalled edge of weight 1 to each, which strengthens an edge that
-  ;; already joins the pair. Once the turn has ended, either way, a
-  ;; few extra calls ask the model to describe the graph's long nodes
-  ;; (graph-describe.ss), and, with summaries on, to summarise its groups
-  ;; (graph-subgraph.ss). There are none when nothing is pending, and
-  ;; their failure leaves the turn's result intact.
+  ;; already joins the pair.
   (define agent-run-with-history
     (case-lambda
       ((agent messages)
@@ -194,51 +248,120 @@
       ((agent messages input recalled)
        (let* ((g (agent-graph-store agent))
               (input-id (and g input (graph-record-input! g input))))
-         (define (describe!)
-           (when input-id
-             (graph-describe-pending! g (agent-client agent))
-             (cond ((graph-segment-group?) (graph-subgraphs-regroup! g (agent-client agent)))
-                   ((graph-summaries?) (graph-subgraphs-refresh! g (agent-client agent))))))
-         (define (finish msgs content received)
-           (let ((text (extract-text-or-thinking content)))
-             (when input-id (graph-record-reply! g input-id received text))
-             (describe!)
-             (values text (append msgs (list (make-message "assistant" content))))))
-         (when input-id
-           (for-each (lambda (id) (graph-store-add-edge! g input-id id "recalled" 1.0))
-                     recalled))
-         ;; received is what the coming response points at in the graph.
-         (let loop ((msgs messages) (iterations 0) (received (if input-id (list input-id) '())))
-           (if (>= iterations (agent-max-iterations agent))
-               ;; Budget exhausted — return best-available accumulated assistant text
-               (begin
-                 (describe!)
-                 (values (extract-last-assistant-text msgs) msgs))
-               (let* ((resp (call-llm agent msgs))
-                      (content (response-content resp))
-                      (stop-reason (response-stop-reason resp)))
-                 (cond
-                   ;; Text-only response — done (fall back to thinking if no text)
-                   ((or (not (string? stop-reason))
-                        (string=? stop-reason "end_turn")
-                        (string=? stop-reason "stop"))
-                    (finish msgs content received))
-                   ;; Tool use — dispatch and loop
-                   ((string=? stop-reason "tool_use")
-                    (let* ((tool-use-blocks (extract-tool-use-blocks content))
-                           (calls (and input-id
-                                       (graph-record-calls! g received content tool-use-blocks)))
-                           ;; Tools read graph-current-received.
-                           (tool-results (parameterize ((graph-current-received received))
-                                           (dispatch-in-order agent calls tool-use-blocks)))
-                           (assistant-msg (make-message "assistant" content))
-                           (result-msg (make-tool-result-message tool-results))
-                           (new-msgs (append msgs (list assistant-msg result-msg)))
-                           (result-ids (if input-id
-                                           (graph-record-results! g calls tool-results)
-                                           '())))
-                      (loop new-msgs (+ iterations 1) (graph-next-received received result-ids))))
-                   ;; Unknown stop reason — return whatever text we have (fall back to thinking)
-                   (else (finish msgs content received))))))))))
+         (when input-id (recall! g input-id recalled))
+         (let-values (((text msgs content)
+                       (run-loop agent input-id messages messages
+                                 (lambda (msgs new ids) (append msgs new)))))
+           (when input-id (tidy-graph! agent))
+           (values text
+                   (if content (append msgs (list (make-message "assistant" content))) msgs)))))))
+
+  ;; -------------------------------------------------------------------------
+  ;; The live conversation (--segment group)
+  ;; -------------------------------------------------------------------------
+
+  ;; The messages sent to the model since the last boundary, which go on from
+  ;; one user line to the next. group is the group the work is in, and calls
+  ;; how many model calls were made since the last boundary. It is empty when
+  ;; it starts, and after an error, whose cause may lie in the messages.
+  (define-record-type live-conversation
+    (fields (mutable msgs) (mutable group) (mutable calls))
+    (protocol (lambda (new) (lambda () (new '() #f 0)))))
+
+  ;; A boundary comes only once this many model calls were made since the
+  ;; last. With no call since, the model never saw what the last one opened,
+  ;; and nothing is lost by opening again.
+  (define graph-boundary-min-gap (make-parameter 1))
+
+  ;; Runs the agent on one line the user typed and returns the text of the
+  ;; answer. live goes from line to line. The line joins the messages there
+  ;; are, or opens new ones, as arrive! decides. budget is
+  ;; --max-context-chars. An error empties live and is raised again.
+  (define (agent-run-live agent live line budget)
+    (let* ((g (agent-graph-store agent))
+           (step (graph-record-input! g line)))
+      (guard (e (#t (live-conversation-msgs-set! live '()) (raise e)))
+        (let-values (((text msgs content)
+                      (run-loop agent step
+                                (arrive! agent live budget step (live-conversation-msgs live)
+                                         (list (make-message "user" line)) (list step))
+                                '()
+                                (lambda (msgs new ids)
+                                  (called! live)
+                                  (arrive! agent live budget step msgs new ids)))))
+          (when content (called! live))
+          (tidy-graph! agent)
+          ;; The split may have named the group anew. That is no boundary.
+          (live-conversation-group-set! live (graph-store-current-group g))
+          ;; The answer is kept as text: it may hold a tool call that was cut
+          ;; off, and no result would follow it. Nor may a message be blank.
+          (live-conversation-msgs-set! live
+            (if (or (not content) (for-all char-whitespace? (string->list text)))
+                msgs
+                (append msgs (list (make-message "assistant" text)))))
+          text))))
+
+  (define (called! live)
+    (live-conversation-calls-set! live (+ 1 (live-conversation-calls live))))
+
+  ;; Decides how the conversation goes on once the steps in ids, which new
+  ;; brings, are recorded: line is the user line being worked on, or that has
+  ;; just come. Returns the messages for the next call.
+  ;;
+  ;;   - Nothing was said yet: the context is built for the line.
+  ;;   - The work has moved to another group, a boundary: the context is built
+  ;;     for the first of the steps that is in it.
+  ;;   - What was said since the context was built passes half the budget: it
+  ;;     is built again for the line. The context itself does not count, or
+  ;;     one that fills the budget would be built again on every call.
+  ;;   - Otherwise new joins the messages.
+  (define (arrive! agent live budget line msgs new ids)
+    (let* ((g (agent-graph-store agent))
+           (client (agent-client agent))
+           (left (live-conversation-group live))
+           (group (graph-store-current-group g))
+           (all (join-messages msgs new)))
+      (define (open! seed cause)
+        ;; The user's request is shown in full, whether or not it came now:
+        ;; the context may not have room for it.
+        (let-values (((text recalled)
+                      (graph-context-opening g (graph-node-description (graph-store-get g seed)) budget
+                                             (if (memv line ids) ids (cons line ids)))))
+          (recall! g cause recalled)
+          (list (make-message "user" text))))
+      (define (enter!)
+        (live-conversation-group-set! live group)
+        (live-conversation-calls-set! live 0))
+      (cond ((null? msgs) (enter!) (open! line line))
+            ((null? ids) all)
+            ((and (not (eqv? group left))
+                  (or (= (live-conversation-calls live) 0)
+                      (>= (live-conversation-calls live) (graph-boundary-min-gap))))
+             (graph-describe-pending! g client)
+             (graph-subgraph-leave! g client left)
+             (enter!)
+             (let ((mover (find (lambda (id) (eqv? group (graph-store-group g id))) ids)))
+               (open! mover mover)))
+            ((> (* 2 (apply + (map message-length (cdr all)))) budget)
+             (graph-describe-pending! g client)
+             (open! line (car (last-pair ids))))
+            (else all))))
+
+  ;; msgs and then new. When the work on the last line was cut off, msgs ends
+  ;; with tool results, and the new line goes in the same message: two user
+  ;; messages in a row are not a conversation every server takes.
+  (define (join-messages msgs new)
+    (define (role m) (json-ref m "role" #f))
+    (define (blocks m)
+      (let ((c (json-ref m "content" '())))
+        (if (string? c) (list (vector (cons "type" "text") (cons "text" c))) c)))
+    (if (or (null? msgs) (not (equal? (role (car (last-pair msgs))) (role (car new)))))
+        (append msgs new)
+        (append (list-head msgs (- (length msgs) 1))
+                (list (make-message (role (car new)) (append (blocks (car (last-pair msgs))) (blocks (car new)))))
+                (cdr new))))
+
+  (define (message-length m)
+    (string-length (call-with-string-output-port (lambda (p) (json-write m p)))))
 
   )

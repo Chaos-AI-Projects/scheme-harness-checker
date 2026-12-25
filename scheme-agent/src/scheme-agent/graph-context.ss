@@ -35,14 +35,19 @@
 ;; order as one block, each entry "[id label] description", the label
 ;; being graph-node-label's. The
 ;; description is shown, never a body over the description limit, so a
-;; past tool call and its result read as two summary lines. Run this
-;; before the turn's input is written, so the input cannot pick itself.
+;; past tool call and its result read as two summary lines. With --segment
+;; input this runs before the turn's input is written, so the input cannot
+;; pick itself. With --segment group the steps the model has not seen yet are
+;; already written; graph-context-opening shows those in full below the
+;; block, and leaves them out of it.
 
 (library (scheme-agent graph-context)
   (export graph-context-select
           graph-context-tail
           graph-context-render
           graph-context-message
+          graph-context-opening
+          graph-context-arrived-header
           graph-context-entry-length
           graph-context-header
           graph-context-index-header
@@ -62,6 +67,9 @@
   (define graph-context-index-header
     "Index of your memory. Each entry is [id summary] then what one group of memories holds, without the details. If the memories below do not already hold what you need, read a group with memory_get and its id before you say that you do not know.\n")
 
+  (define graph-context-arrived-header
+    "New entries, in full, their continuation lines indented by two spaces. Go on with what the last user entry asks for.\n")
+
   ;; Continuation lines are indented, so every line that starts at the
   ;; margin starts an entry.
   (define (indent-continuations s)
@@ -72,9 +80,11 @@
                           (when (char=? c #\newline) (display "  " out)))
                         s))))
 
-  (define (entry node)
+  (define (entry node) (entry-with node (graph-node-description node)))
+
+  (define (entry-with node text)
     (string-append "[" (number->string (graph-node-id node)) " " (graph-node-label node) "] "
-                   (indent-continuations (graph-node-description node)) "\n"))
+                   (indent-continuations text) "\n"))
 
   (define (graph-context-entry-length g id)
     (string-length (entry (graph-store-get g id))))
@@ -133,16 +143,23 @@
   ;; recall: a recalled edge to it would tie each input to all recent
   ;; history, and those edges would crowd every older node's spread
   ;; fanout. A node only a hit summary brought is
-  ;; left out for the same reason.
-  (define (choose g text budget hops)
-    (let* ((revised (revised-set g))
+  ;; left out for the same reason. The nodes in arrived are neither chosen
+  ;; nor used as seeds.
+  (define (choose g text budget hops arrived)
+    (define (search kind)
+      (let ((hits (filter (lambda (h) (not (memv (car h) arrived)))
+                          (graph-store-search g text (+ graph-context-seed-limit (length arrived)) kind))))
+        (list-head hits (min graph-context-seed-limit (length hits)))))
+    (let* ((revised (let ((h (revised-set g)))
+                      (for-each (lambda (id) (hashtable-set! h id #t)) arrived)
+                      h))
            (chosen (make-eqv-hashtable))
            (recalled (make-eqv-hashtable))
            (covered (make-eqv-hashtable))   ; steps an indexed, unhit summary stands in for
-           (seeds (graph-store-search g text graph-context-seed-limit 'step))
+           (seeds (search 'step))
            (hit (if (graph-summaries?)
                     (filter (lambda (h) (string=? "summary" (graph-node-kind (graph-store-get g (car h)))))
-                            (graph-store-search g text graph-context-seed-limit))
+                            (search #f))
                     '())))
       (let*-values (((tail-ids tail-used) (tail g budget revised))
                     ((index-ids index-used)
@@ -194,7 +211,7 @@
     (case-lambda
       ((g text budget) (graph-context-select g text budget graph-context-hops))
       ((g text budget hops)
-       (let-values (((chosen recalled) (choose g text budget hops)))
+       (let-values (((chosen recalled) (choose g text budget hops '())))
          chosen))))
 
   ;; The block for these ids, or "" for none: the summaries as an index,
@@ -212,10 +229,23 @@
   ;; defines them. The message is the block, a blank line and the input,
   ;; or the input alone when nothing is chosen.
   (define (graph-context-message g text budget)
-    (let-values (((ids recalled) (choose g text budget graph-context-hops)))
+    (let-values (((ids recalled) (choose g text budget graph-context-hops '())))
       (values (if (null? ids)
                   text
                   (string-append (graph-context-render g ids) "\n" text))
+              recalled)))
+
+  ;; For --segment group: the message that opens a live conversation, and the
+  ;; ids it recalled. The block is chosen for text, and the nodes in arrived
+  ;; follow it in the order given, their bodies uncut.
+  (define (graph-context-opening g text budget arrived)
+    (let-values (((ids recalled) (choose g text budget graph-context-hops arrived)))
+      (values (string-append
+               (if (null? ids) "" (string-append (graph-context-render g ids) "\n"))
+               graph-context-arrived-header
+               (apply string-append
+                      (map (lambda (id) (let ((n (graph-store-get g id))) (entry-with n (graph-node-body n))))
+                           arrived)))
               recalled)))
 
   )

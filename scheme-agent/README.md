@@ -154,6 +154,24 @@ works through them after as many replies as it needs. A summary whose group
 changes later waits for the next pass. The graph file keeps the count and the
 list, so a pass goes on in the next process.
 
+With `group` the conversation with the model also goes on from one line to the
+next. It starts anew at a boundary: when the user's line, or the results of the
+tools the model just called, move the work to another group. At a boundary:
+
+- The long steps that still wait for a description get one.
+- The model writes the summary of the group just left, in one call, if the group
+  has at least four steps and changed since its summary was written. With
+  `--summaries off` it does not.
+- The context is built again, for the step that moved the work.
+- The new conversation holds one message: the context, then the user's line and
+  the results that just came, in full and each labelled as in the context.
+
+The context is also built again, without a summary, once what was said since the
+last time is longer than half of `--max-context-chars`. An error ends the
+conversation too, and the next line starts a new one. In a graph of a few steps
+almost every line is a boundary, because the split finds a group in each line and
+its reply.
+
 `--graph-memory <file>` keeps the graph in a SQLite file. Without it the graph
 is held in memory and ends with the process.
 
@@ -318,6 +336,8 @@ edges carry a weight that halves every 30 days since it was last strengthened.
   given its edges; `#f` when it has none
 - `(graph-store-stay! g id)` — puts a step in the group of the step before it
 - `(graph-store-summaries g)`, `(graph-store-members g summary-id)`
+- `(graph-store-cover-group! g group min-size)` — makes one group's summary cover its present steps
+  and wait to be written; `#f` when nothing changed or the group is too small
 - `(graph-store-begin-pass! g)` — makes every summary that waits now the work of a new summary pass
 - `(graph-store-pass-waiting g)`, `(graph-store-steps-since-pass g)` — what the last pass has still
   to write, and how many steps are new since it began
@@ -329,6 +349,7 @@ edges carry a weight that halves every 30 days since it was last strengthened.
   and writes the summaries that wait
 - `(graph-subgraphs-regroup! g client)` — for `--segment group`: splits, begins a pass when enough
   steps are new, and writes the summaries of the pass
+- `(graph-subgraph-leave! g client group)` — writes the summary of one group, if it changed
 
 ### `(scheme-agent graph-record)`
 - `graph-segment-group?` — the parameter `--segment` sets; `#f` until `main.ss` sets it
@@ -339,6 +360,8 @@ edges carry a weight that halves every 30 days since it was last strengthened.
 ### `(scheme-agent graph-context)`
 - `(graph-context-message g input budget)` — returns the message to send, with the turn's
   context ahead of the input, and the ids of the nodes it recalled
+- `(graph-context-opening g text budget arrived)` — the message that opens a live conversation:
+  the context for `text`, then the steps in `arrived` in full
 
 ### `(scheme-agent graph-import)`
 - `(graph-import! g memory-path kb-path load-file)` — imports each file given, `#f` skipping
@@ -357,6 +380,9 @@ Core agent loop: prompt -> LLM -> tool dispatch -> repeat.
 - `(make-agent client system-prompt tools max-iterations [graph-store])` — create an agent; with a graph store, the loop records every step in it
 - `(agent-run agent user-message)` — run the loop, return final text
 - `(agent-run-with-history agent messages)` — run with pre-built messages list, returns `(values text updated-messages)`
+- `(agent-run-live agent live line budget)` — for `--segment group`: runs one line the user typed in the live
+  conversation `live`, made by `(make-live-conversation)`, and returns the text
+- `graph-boundary-min-gap` — the parameter for how many model calls must lie between two boundaries; 1
 
 ### `(scheme-agent repl)`
 Interactive REPL with slash commands.

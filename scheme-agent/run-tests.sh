@@ -69,6 +69,7 @@ UNIT_TESTS=(
   "src/tests/test-graph-subgraph.ss"
   "src/tests/test-graph-record.ss"
   "src/tests/test-graph-context.ss"
+  "src/tests/test-live-conversation.ss"
   "src/tests/test-graph-describe.ss"
   "src/tests/test-graph-tools.ss"
   "src/tests/test-graph-import.ss"

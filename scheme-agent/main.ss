@@ -10,7 +10,7 @@
 ;;   --endpoint <url>        Ollama endpoint (default: http://127.0.0.1:11434)
 ;;   --system-prompt <file>  Load system prompt from file (default: built-in)
 ;;   --temperature <n>       LLM temperature (default: 0)
-;;   --max-iterations <n>    Max tool-use iterations per turn (default: 10)
+;;   --max-iterations <n>    Max model calls per line the user types (default: 10)
 ;;   --max-context-chars <n> Most characters of memory context per turn (default: 100000)
 ;;   --graph-memory <file>   SQLite file of the graph memory, the agent's only
 ;;                           memory. Without it the graph is in memory and ends with the
@@ -21,7 +21,9 @@
 ;;   --segment input|group   How the graph records what the user types: as an input that every
 ;;                           step of its turn points at, or as a result of the tool ask_user,
 ;;                           with each step pointing at the results before it (default: input).
-;;                           group splits the graph after every reply, --summaries on or off
+;;                           group splits the graph after every reply, --summaries on or off,
+;;                           and goes on with one conversation until the work moves to
+;;                           another group
 ;;
 ;; Import of files that earlier versions of the agent saved. These need
 ;; --graph-memory, and are refused when that graph already holds nodes:

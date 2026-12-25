@@ -79,6 +79,45 @@
     (assert-equal "no ids" ids '())))
 
 ;; ---------------------------------------------------------------------------
+(display "\nTest 1b: the opening of a live conversation\n")
+(let* ((g (make-graph-store ":memory:"))
+       (facts (let loop ((i 0) (acc '()))
+                (if (= i 10)
+                    (reverse acc)
+                    (let ((id (graph-store-add-node! g "note" "the staging port is open")))   ; the line matches better
+                      ;; Too far apart for one to reach another by spreading.
+                      (do ((k 0 (+ k 1))) ((= k 5)) (graph-store-add-node! g "reply" "z"))
+                      (loop (+ i 1) (cons id acc))))))
+       (far (let loop ((i 0) (id #f)) (if (= i 3) id (loop (+ i 1) (graph-store-add-node! g "reply" (filler 300))))))
+       (long (graph-store-add-node! g "tool_result" (string-append "staging port\n" (filler 1200)) #f "read_file"))
+       (line (graph-store-add-node! g "input" "staging port")))
+  (let-values (((text recalled) (graph-context-opening g "staging port" 1000 (list line long))))
+    (assert-equal "what arrived takes no seed's place" (filter (lambda (id) (memv id facts)) recalled) facts)
+    (assert-true "and is not in the block" (not (index-of (substring text 0 (index-of text graph-context-arrived-header)) (format "[~a " line))))
+    (assert-equal "it follows in the order given, uncut"
+                  (substring text (index-of text graph-context-arrived-header) (string-length text))
+                  (string-append graph-context-arrived-header (format "[~a user] staging port\n" line)
+                                 (format "[~a result read_file] staging port\n  ~a\n" long (filler 1200))))
+    (assert-true "a blank line parts the two" (index-of text (string-append "\n\n" graph-context-arrived-header)))))
+(let* ((g (make-graph-store ":memory:")) (line (graph-store-add-node! g "input" "hello")))
+  (let-values (((text recalled) (graph-context-opening g "hello" 1000 (list line))))
+    (assert-equal "with no memory there is no block" text (string-append graph-context-arrived-header "[1 user] hello\n"))
+    (assert-equal "and nothing recalled" recalled '())))
+(let ((g (make-graph-store ":memory:")))
+  (define (pad!) (do ((k 0 (+ k 1))) ((= k 5)) (graph-store-add-node! g "reply" (filler 300))))
+  (let ((member (graph-store-add-node! g "note" "zebra")))
+    (pad!)
+    (do ((i 0 (+ i 1))) ((= i 9)) (graph-store-add-node! g "note" "staging port"))
+    (pad!)
+    (let ((line (graph-store-add-node! g "input" "staging port")))
+      (graph-store-set-groups! g (list (list member)))
+      (graph-store-set-description! g (+ line 1) "staging port and much more besides")
+      (parameterize ((graph-summaries? #t))
+        (let-values (((text recalled) (graph-context-opening g "staging port" 1000 (list line))))
+          (assert-true "nor a summary's, so the tenth match still brings its group"
+                       (index-of text (format "[~a note] zebra" member))))))))
+
+;; ---------------------------------------------------------------------------
 (display "\nTest 2: a keyword match is chosen though it is old, unmatched old nodes are not\n")
 (remove-db path)
 (let* ((g (make-graph-store path))

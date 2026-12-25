@@ -24,13 +24,17 @@
 ;; many replies as it needs. A summary that starts to wait later is left for
 ;; the next pass.
 ;;
-;; Neither graph-subgraphs-refresh! nor graph-subgraphs-regroup! raises: the
-;; turn's reply already exists.
+;; One summary is written outside the passes: that of the group the work has
+;; just left (graph-subgraph-leave!).
+;;
+;; None of graph-subgraphs-refresh!, graph-subgraphs-regroup! and
+;; graph-subgraph-leave! raises: a summary is never worth a turn.
 
 (library (scheme-agent graph-subgraph)
   (export graph-summaries?
           graph-subgraphs-refresh!
           graph-subgraphs-regroup!
+          graph-subgraph-leave!
           graph-subgraph-split!
           graph-subgraph-every
           graph-subgraph-min-size
@@ -206,5 +210,14 @@
               (graph-store-begin-pass! g))
             (write-waiting! g client graph-store-pass-waiting))
           0)))
+
+  ;; Writes the summary of the one group grp, which the work has just left,
+  ;; when it changed since it was written. At most one call, and none with
+  ;; summaries off. Returns how many summaries it wrote. Like the two above
+  ;; it does not raise.
+  (define (graph-subgraph-leave! g client grp)
+    (or-warn
+      (let ((id (and (graph-summaries?) (graph-store-cover-group! g grp graph-subgraph-min-size))))
+        (if id (write-once! g client (failures-of g) (lambda (g) (list id))) 0))))
 
   )

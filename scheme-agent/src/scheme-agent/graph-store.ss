@@ -62,6 +62,7 @@
           graph-store-grouping-edges
           graph-store-group
           graph-store-current-group
+          graph-store-cover-group!
           graph-store-place!
           graph-store-stay!
           graph-store-unwritten
@@ -632,6 +633,23 @@
             (else (loop (cdr candidates)
                         (cons (cons (cadar candidates) (caddar candidates)) acc))))))
 
+  ;; Makes the summary id cover these steps and no others.
+  (define (cover! g id steps t)
+    (sqlite-run (graph-db g) "DELETE FROM edge WHERE src = ? AND kind = 'summarises'" (list id))
+    (for-each (lambda (m)
+                (sqlite-run (graph-db g)
+                  "INSERT INTO edge (src, dst, kind, weight, at) VALUES (?, ?, 'summarises', 1.0, ?)"
+                  (list id m t)))
+              steps))
+
+  ;; Writes an empty summary that waits for its text. Returns its id.
+  (define (new-summary! g t)
+    (car (ids g "INSERT INTO node (kind, body, description, pending, at)
+                 VALUES ('summary', '', '', 1, ?) RETURNING node_id" t)))
+
+  (define (mark-unwritten! g id)
+    (sqlite-run (graph-db g) "UPDATE node SET pending = 1 WHERE node_id = ?" (list id)))
+
   ;; Makes the graph's summaries cover exactly these groups, lists of step
   ;; ids that share none. small lists the groups that get no summary; they
   ;; count only for the group each step is in. A group keeps the summary it matches: with the
@@ -651,29 +669,19 @@
                  (old (map (lambda (id) (cons id (graph-store-members g id)))
                            (ids g "SELECT node_id FROM node WHERE kind = 'summary' ORDER BY node_id")))
                  (matched (match-groups groups old)))
-            (define (cover! id grp)
-              (sqlite-run db "DELETE FROM edge WHERE src = ? AND kind = 'summarises'" (list id))
-              (for-each (lambda (m)
-                          (sqlite-run db
-                            "INSERT INTO edge (src, dst, kind, weight, at) VALUES (?, ?, 'summarises', 1.0, ?)"
-                            (list id m t)))
-                        grp))
             (for-each (lambda (o)
                         (unless (exists (lambda (m) (eqv? (cdr m) (car o))) matched)
-                          (cover! (car o) '())
+                          (cover! g (car o) '() t)
                           (sqlite-run db "DELETE FROM node WHERE node_id = ?" (list (car o)))))
                       old)
             (for-each
              (lambda (grp)
                (let ((m (assq grp matched)))
                  (cond ((not m)
-                        (cover! (car (ids g "INSERT INTO node (kind, body, description, pending, at)
-                                             VALUES ('summary', '', '', 1, ?) RETURNING node_id" t))
-                                grp))
+                        (cover! g (new-summary! g t) grp t))
                        ((not (equal? grp (cdr (assv (cdr m) old))))
-                        (cover! (cdr m) grp)
-                        (sqlite-run db "UPDATE node SET pending = 1 WHERE node_id = ?"
-                                    (list (cdr m)))))))
+                        (cover! g (cdr m) grp t)
+                        (mark-unwritten! g (cdr m))))))
              groups)
             (write-step-groups! db small)
             (sqlite-run db "UPDATE split SET node_id = (SELECT coalesce(max(node_id), 0) FROM node)" '()))))
@@ -708,6 +716,31 @@
 
   (define (set-group! g id grp)
     (sqlite-run (graph-db g) "UPDATE step_group SET grp = ? WHERE node_id = ?" (list grp id)))
+
+  ;; Makes a summary cover the steps of the group grp now, those placed since
+  ;; the last full split included, and marks it to be written. A group named
+  ;; by a step gets a summary node first, which then names it. Returns the
+  ;; summary's id, or #f, changing nothing, when the group has fewer than
+  ;; min-size steps or its summary was written for just these.
+  (define (graph-store-cover-group! g grp min-size)
+    (call-with-sqlite-transaction (graph-db g)
+      (lambda ()
+        (let ((steps (ids g "SELECT node_id FROM step_group WHERE grp = ? ORDER BY node_id" grp))
+              (summary (let ((n (graph-store-get g grp)))
+                         (and n (string=? (graph-node-kind n) "summary") n))))
+          (cond ((< (length steps) min-size) #f)
+                ((and summary (not (graph-node-pending? summary))
+                      (equal? steps (graph-store-members g grp)))
+                 #f)
+                (summary
+                 (cover! g grp steps (now))
+                 (mark-unwritten! g grp)
+                 grp)
+                (else
+                 (let ((id (new-summary! g (now))))
+                   (cover! g id steps (now))
+                   (sqlite-run (graph-db g) "UPDATE step_group SET grp = ? WHERE grp = ?" (list id grp))
+                   id)))))))
 
   ;; Sums weight * count over rows, exactly, as the full split does.
   (define (exact-sum rows weight count)

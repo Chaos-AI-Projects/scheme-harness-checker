@@ -4,7 +4,7 @@ Binds 127.0.0.1 on a free port and prints the port on stdout. Every POST to
 /api/embed answers {"embeddings": [[1.0, 0.0, 0.0]]}, whatever the input. POST /v1/messages
 records its body and answers one end_turn text block, "ok"; GET /last
 returns the last /v1/messages body, so a test can read what the model was
-sent. POST /script takes a JSON list of /v1/messages replies; each later
+sent, and GET /sent a list of all bodies since the last /script. POST /script takes a JSON list of /v1/messages replies; each later
 /v1/messages call answers the next one, then "ok" once the list is spent.
 A scripted reply carrying "_delay" sleeps that many seconds before answering.
 /shutdown exits.
@@ -22,6 +22,7 @@ import time
 
 
 LAST = {"body": b"{}"}
+SENT = []
 SCRIPT = []
 
 
@@ -36,6 +37,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(length) if length else b""
         if self.path == "/v1/messages":
             LAST["body"] = body
+            SENT.append(json.loads(body))
             reply = SCRIPT.pop(0) if SCRIPT else {
                 "content": [{"type": "text", "text": "ok"}],
                 "stop_reason": "end_turn"}
@@ -45,6 +47,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         if self.path == "/script":
             SCRIPT[:] = json.loads(body)
+            SENT.clear()
             self._send(200, b"{}")
             return
         if self.path == "/shutdown":
@@ -56,6 +59,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/last":
             self._send(200, LAST["body"])
+        elif self.path == "/sent":
+            self._send(200, json.dumps(SENT).encode())
         else:
             self._send(404, b"not found")
 

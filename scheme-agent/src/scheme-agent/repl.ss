@@ -12,6 +12,7 @@
   (import (chezscheme)
           (scheme-agent agent-loop)
           (scheme-agent graph-context)
+          (scheme-agent graph-record)
           (scheme-agent llm-client)
           (scheme-agent util))
 
@@ -133,6 +134,7 @@
   ;; agent: an agent record
   ;; max-context-chars: the most a turn's memory context may hold
   (define (run-repl agent max-context-chars)
+    (define live (make-live-conversation))
     (display "scheme-agent REPL ready. Type /help for commands.\n\n")
     (let loop ()
       (let ((input (read-input "> ")))
@@ -149,7 +151,7 @@
              (cond
                ;; Not a command — send to agent
                ((not cmd)
-                (handle-user-message agent max-context-chars input)
+                (handle-user-message agent max-context-chars input live)
                 (loop))
                ;; Commands
                ((string=? cmd "quit")
@@ -167,18 +169,29 @@
   ;; Handle a user message. The turn's context is built from the graph, cut
   ;; to max-context-chars, and sent with the input as one user message. The
   ;; graph records the turn, with the user's own words as its input and a
-  ;; recalled edge to each node the context held. An error costs the turn,
-  ;; not the REPL.
-  (define (handle-user-message agent max-context-chars input)
-    (guard (exn
-            (#t (display "Error: ")
-                (display (condition-message exn))
-                (newline)))
-      (let*-values (((msg ids) (graph-context-message (agent-graph-store agent) input
-                                                      max-context-chars))
-                    ((text new-msgs) (agent-run-with-history
-                                      agent (list (make-message "user" msg)) input ids)))
-        (display text)
-        (newline))))
+  ;; recalled edge to each node the context held. With --segment group the
+  ;; message goes to the live conversation live instead, and agent-run-live
+  ;; builds a context when one is due. An error costs the turn, not the REPL.
+  (define handle-user-message
+    (case-lambda
+      ((agent max-context-chars input)
+       (handle-user-message agent max-context-chars input (make-live-conversation)))
+      ((agent max-context-chars input live)
+       (guard (exn
+               (#t (display "Error: ")
+                   (display (condition-message exn))
+                   (newline)))
+         (display (if (graph-segment-group?)
+                      (agent-run-live agent live input max-context-chars)
+                      (run-turn agent max-context-chars input)))
+         (newline)))))
+
+  ;; One turn of --segment input.
+  (define (run-turn agent max-context-chars input)
+    (let*-values (((msg ids) (graph-context-message (agent-graph-store agent) input
+                                                    max-context-chars))
+                  ((text new-msgs) (agent-run-with-history
+                                    agent (list (make-message "user" msg)) input ids)))
+      text))
 
   )

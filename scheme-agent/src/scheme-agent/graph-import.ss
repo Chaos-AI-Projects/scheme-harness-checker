@@ -66,6 +66,7 @@
             (when (caddr note)
               (graph-store-set-description! g id (caddr note)))
             (graph-relate! g id)
+            (graph-place! g id)
             (loop (cdr notes) (+ n 1))))))
 
   ;; Each memory row as a note, oldest first.

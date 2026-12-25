@@ -210,6 +210,7 @@
             (graph-store-add-edge! g id old "revises" 1.0))
           ;; After the revises edge, which hides the old note from it.
           (graph-relate! g id)
+          (graph-place! g id)
           (if old
               (format "Noted as [~a], revising [~a]." id old)
               (format "Noted as [~a]." id)))))))

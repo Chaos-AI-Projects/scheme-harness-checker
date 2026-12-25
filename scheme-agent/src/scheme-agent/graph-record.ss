@@ -26,6 +26,8 @@
 ;;                 earlier ones, by graph-relate!. A step too long to be its
 ;;                 own description gets them when that is written
 ;;
+;; and each step is then placed in a group, by graph-place!.
+;;
 ;; Edges point from the newer node to the older one, as follows does.
 ;; Each node and edge is its own transaction: a turn torn by an error
 ;; keeps what it recorded before the error.
@@ -36,6 +38,7 @@
           graph-record-results!
           graph-record-reply!
           graph-relate!
+          graph-place!
           graph-related-limit
           graph-related-floor
           graph-segment-group?
@@ -203,6 +206,18 @@
                     ((match? (caar hits)) (loop (cdr hits) (cons (caar hits) found)))
                     (else (loop (cdr hits) found)))))))))
 
+  ;; With graph-segment-group? on, gives a step just recorded, its edges
+  ;; written, its group: the one its edges choose, as a full split would. A
+  ;; step with none starts a group. But one that could not have been matched
+  ;; stays where the work is: it holds too few topic words, as "yes, do it"
+  ;; does, or it is so long that it waits for its description.
+  (define (graph-place! g id)
+    (when (graph-segment-group?)
+      (unless (graph-store-place! g id)
+        (when (or (graph-node-pending? (graph-store-get g id))
+                  (< (length (topic-tokens g id)) (graph-related-floor)))
+          (graph-store-stay! g id)))))
+
   ;; Writes what the user typed and its related edges. As an input it is
   ;; joined to earlier user lines only, which are searched before the new
   ;; node is written, so it can never match itself. Returns its node id.
@@ -211,6 +226,7 @@
     (if (graph-segment-group?)
         (let ((id (graph-store-add-node! g "tool_result" text #f "ask_user")))
           (graph-relate! g id)
+          (graph-place! g id)
           id)
         (let* ((hits (graph-store-search g (fts-topic-words text) graph-related-limit 'user))
                (id (graph-store-add-node! g "input" text)))
@@ -249,7 +265,8 @@
            (reasoning (and (not (string=? text ""))
                            (graph-store-add-node! g "reasoning" text))))
       (when (and reasoning (graph-segment-group?))
-        (trigger-edges! g reasoning received))
+        (trigger-edges! g reasoning received)
+        (graph-place! g reasoning))
       ;; A loop, not map: Chez applies map's procedure in no fixed order,
       ;; and three or more calls were written out of order.
       (let loop ((blocks tool-use-blocks) (acc '()))
@@ -261,6 +278,7 @@
               (trigger-edges! g id received)
               (when reasoning
                 (graph-store-add-edge! g id reasoning "triggered_by" 1.0))
+              (graph-place! g id)
               (loop (cdr blocks) (cons (cons (content-block-tool-id block) id) acc)))))))
 
   ;; Writes one tool_result node per result, joined to its call through
@@ -283,6 +301,7 @@
             (when call
               (graph-store-add-edge! g id (cdr call) "result_of" 1.0))
             (graph-relate! g id)
+            (graph-place! g id)
             (loop (cdr rs) (cons id ids))))))
 
   ;; Writes the model's final text for a turn, joined to its input.
@@ -290,6 +309,7 @@
     (let ((id (graph-store-add-node! g "reply" text)))
       (graph-store-add-edge! g id input-id "result_of" 1.0)
       (when (graph-segment-group?) (trigger-edges! g id received))
+      (graph-place! g id)
       id))
 
   )

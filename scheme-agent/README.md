@@ -142,7 +142,11 @@ turn's input. Every result and note is also joined to the three earlier ones
 whose descriptions match its own best, if they share at least two topic words. Only
 what a tool returned is matched, not the form it writes around every result, and
 an error is not matched at all. A step over 1,000 characters is joined once its
-description is written.
+description is written. Each step is also placed in a group as it is recorded:
+the one that a full split would first move it to, given its edges. A step with no
+such edge starts a group, unless it holds fewer than two topic words or still waits
+for its description; then it stays in the group of the step before it. The graph
+keeps every step's group, but nothing reads it yet.
 
 `--graph-memory <file>` keeps the graph in a SQLite file. Without it the graph
 is held in memory and ends with the process.
@@ -300,7 +304,13 @@ edges carry a weight that halves every 30 days since it was last strengthened.
 - `(graph-store-search g text k [kind])` — keyword search over descriptions, `(id . score)` pairs;
   the symbol `step` as kind leaves summaries out, `user` keeps only what the user typed, and
   `topic` keeps inputs, tool results and notes
-- `(graph-store-set-groups! g groups)` — makes the summary nodes cover these lists of node ids
+- `(graph-store-set-groups! g groups [small])` — makes the summary nodes cover these lists of node ids;
+  `small` lists the groups that get no summary
+- `(graph-store-group g id)` — the name of a step's group, a summary's id or a step's
+- `(graph-store-current-group g)` — the newest step's group
+- `(graph-store-place! g id)` — moves the newest step to the group it raises modularity most in,
+  given its edges; `#f` when it has none
+- `(graph-store-stay! g id)` — puts a step in the group of the step before it
 - `(graph-store-summaries g)`, `(graph-store-members g summary-id)`
 
 ### `(scheme-agent graph-subgraph)`
@@ -312,6 +322,7 @@ edges carry a weight that halves every 30 days since it was last strengthened.
 ### `(scheme-agent graph-record)`
 - `graph-segment-group?` — the parameter `--segment` sets; `#f` until `main.ss` sets it
 - `(graph-relate! g id)` — with it on, joins a result or a note to the earlier ones on its topic
+- `(graph-place! g id)` — with it on, gives a step just recorded its group
 - `graph-related-floor` — the parameter for how many topic words a match must share; 2
 
 ### `(scheme-agent graph-context)`

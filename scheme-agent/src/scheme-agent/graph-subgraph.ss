@@ -30,7 +30,6 @@
           graph-summary-limit
           graph-subgraph-marker)
   (import (chezscheme)
-          (scheme-agent sqlite)
           (scheme-agent graph-store)
           (scheme-agent graph-describe)
           (scheme-agent louvain)
@@ -72,13 +71,10 @@
      " for example {\"12\": \"...\"}."))
 
   (define (graph-subgraph-split! g)
-    (graph-store-set-groups! g
-      (filter (lambda (grp) (>= (length grp) graph-subgraph-min-size))
-              (louvain-groups
-               (map vector->list
-                    (sqlite-query (graph-store-db g)
-                      "SELECT src, dst, weight FROM edge
-                       WHERE kind NOT IN ('follows', 'recalled', 'summarises')" '()))))))
+    (let-values (((large small)
+                  (partition (lambda (grp) (>= (length grp) graph-subgraph-min-size))
+                             (louvain-groups (graph-store-grouping-edges g)))))
+      (graph-store-set-groups! g large small)))
 
   ;; -------------------------------------------------------------------------
   ;; Writing

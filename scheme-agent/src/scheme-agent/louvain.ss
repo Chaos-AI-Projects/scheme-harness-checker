@@ -11,7 +11,7 @@
 ;; come in cannot change a sum, and only a real gain moves a node.
 
 (library (scheme-agent louvain)
-  (export louvain-groups)
+  (export louvain-groups louvain-best-group)
   (import (chezscheme))
 
   ;; From n nodes and edges (a b w) over 0..n-1, a vector of alists from
@@ -26,6 +26,22 @@
                     (unless (= a b) (add! a b) (add! b a))))
                 edges)
       (vector-map (lambda (h) (vector->list (hashtable-cells h))) tables)))
+
+  ;; The group a node gains the most modularity from. links is an alist from
+  ;; group to the weight that joins the node to it, total gives a group's
+  ;; summed degree without the node, two-m is twice the graph's weight and
+  ;; degree the node's own. home wins a tie, then the smallest group number.
+  (define (louvain-best-group links total two-m degree home)
+    ;; What joining group c adds to modularity, less terms every
+    ;; choice shares, and times a constant.
+    (define (gain c w) (- (* w two-m) (* (total c) degree)))
+    (let choose ((cs (sort (lambda (a b) (< (car a) (car b))) links))
+                 (best home)
+                 (most (gain home (let ((l (assv home links))) (if l (cdr l) 0)))))
+      (cond ((null? cs) best)
+            ((> (gain (caar cs) (cdar cs)) most)
+             (choose (cdr cs) (caar cs) (gain (caar cs) (cdar cs))))
+            (else (choose (cdr cs) best most)))))
 
   ;; One round of single moves. loops holds each node's weight to itself.
   ;; Returns the group number of each node, or #f when nothing moved.
@@ -46,22 +62,13 @@
                                              (lambda (o) (+ o (cdr nw))) 0))
                         (vector-ref adj i))
               (vector-set! total home (- (vector-ref total home) k))
-              ;; What joining group c adds to modularity, less terms every
-              ;; choice shares, and times a constant.
-              (let ((gain (lambda (c)
-                            (- (* (hashtable-ref links c 0) two-m)
-                               (* (vector-ref total c) k)))))
-                (let choose ((cs (sort < (vector->list (hashtable-keys links))))
-                             (best home) (most (gain home)))
-                  (cond ((null? cs)
-                         (vector-set! total best (+ (vector-ref total best) k))
-                         (unless (= best home)
-                           (vector-set! group i best)
-                           (set! again? #t)
-                           (set! moved? #t)))
-                        ((> (gain (car cs)) most)
-                         (choose (cdr cs) (car cs) (gain (car cs))))
-                        (else (choose (cdr cs) best most)))))))
+              (let ((best (louvain-best-group (vector->list (hashtable-cells links))
+                                              (lambda (c) (vector-ref total c)) two-m k home)))
+                (vector-set! total best (+ (vector-ref total best) k))
+                (unless (= best home)
+                  (vector-set! group i best)
+                  (set! again? #t)
+                  (set! moved? #t)))))
           (when again? (pass))))
       (and moved? group)))
 

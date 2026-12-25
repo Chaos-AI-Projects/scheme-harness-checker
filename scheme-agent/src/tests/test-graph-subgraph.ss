@@ -82,6 +82,8 @@
   (assert-equal "two groups, and the three lone steps are left out"
                 (map (lambda (id) (graph-store-members g id)) (graph-store-unwritten g))
                 (list a b))
+  (assert-equal "the lone steps are still one group, named by its first"
+                (map (lambda (id) (graph-store-group g id)) c) (list (car c) (car c) (car c)))
   (let ((ids (graph-store-unwritten g)))
     (graph-subgraph-split! g)
     (assert-equal "splitting again finds the same groups, summaries or not"

@@ -25,6 +25,12 @@
 ;; deleted. It is searchable, and nothing else here sees it: it is not in
 ;; the follows chain, the newest nodes, the pending nodes or a spread.
 ;;
+;; Every step is in one group, kept in step_group under a node id that
+;; names it. graph-store-set-groups! writes them all: a group with a
+;; summary has the summary's id, a smaller one its first step's. A step
+;; written since is a group of its own until graph-store-place! or
+;; graph-store-stay! moves it.
+;;
 ;; Edges carry a weight that decays at read time, halving every
 ;; graph-half-life seconds since the edge was last strengthened. Adding
 ;; an edge that exists strengthens it from its decayed weight. Nothing is
@@ -48,6 +54,11 @@
           graph-store-set-groups!
           graph-store-summaries
           graph-store-members
+          graph-store-grouping-edges
+          graph-store-group
+          graph-store-current-group
+          graph-store-place!
+          graph-store-stay!
           graph-store-unwritten
           graph-store-unsplit-count
           graph-store-revised-ids
@@ -69,7 +80,8 @@
           graph-spread-fanout)
   (import (chezscheme)
           (scheme-agent sqlite)
-          (scheme-agent fts))
+          (scheme-agent fts)
+          (scheme-agent louvain))
 
   (define-record-type graph (fields path db))
   (define (graph-store? x) (graph? x))
@@ -162,6 +174,28 @@
   ;; no source.
   (define add-source "ALTER TABLE node ADD COLUMN source TEXT; PRAGMA user_version = 3;")
 
+  ;; The group of each step. A file from before it gets the groups of its
+  ;; summaries.
+  (define add-step-groups "
+    CREATE TABLE step_group (
+      node_id INTEGER PRIMARY KEY REFERENCES node(node_id),
+      grp     INTEGER NOT NULL);
+    CREATE INDEX step_group_grp ON step_group(grp);
+    PRAGMA user_version = 4;")
+
+  ;; Writes the groups that summaries cover, then small, lists of steps
+  ;; under their first, then every step in neither as its own.
+  (define (write-step-groups! db small)
+    (sqlite-exec db "DELETE FROM step_group;
+                     INSERT INTO step_group SELECT dst, src FROM edge WHERE kind = 'summarises';")
+    (for-each (lambda (grp)
+                (for-each (lambda (m)
+                            (sqlite-run db "INSERT INTO step_group VALUES (?, ?)" (list m (apply min grp))))
+                          grp))
+              small)
+    (sqlite-exec db "INSERT INTO step_group SELECT node_id, node_id FROM node
+                     WHERE kind <> 'summary' AND node_id NOT IN (SELECT node_id FROM step_group)"))
+
   (define (source-column? db)
     (pair? (sqlite-query db "SELECT 1 FROM pragma_table_info('node') WHERE name = 'source'" '())))
 
@@ -191,6 +225,11 @@
          ((not (source-column? db))
           (call-with-sqlite-transaction db
             (lambda () (sqlite-exec db add-source)))))
+        (unless (table? db "step_group")
+          (call-with-sqlite-transaction db
+            (lambda ()
+              (sqlite-exec db add-step-groups)
+              (write-step-groups! db '()))))
         (sqlite-exec db "PRAGMA foreign_keys = ON")
         (make-graph path db))))
 
@@ -290,6 +329,7 @@
                    (sqlite-run db
                      "INSERT INTO edge (src, dst, kind, weight, at) VALUES (?, ?, 'follows', 1.0, ?)"
                      (list id p at))))
+               (sqlite-run db "INSERT INTO step_group VALUES (?, ?)" (list id id))
                id)))))))
 
   ;; Replaces a node's description and clears its pending flag. Returns
@@ -550,11 +590,17 @@
                         (cons (cons (cadar candidates) (caddar candidates)) acc))))))
 
   ;; Makes the graph's summaries cover exactly these groups, lists of step
-  ;; ids that share none. A group keeps the summary it matches: with the
+  ;; ids that share none. small lists the groups that get no summary; they
+  ;; count only for the group each step is in. A group keeps the summary it matches: with the
   ;; same members nothing is written, and otherwise the summary keeps its
   ;; text but waits to be rewritten. A group that matches none gets a new,
   ;; empty summary, and a summary left without a group is deleted.
-  (define (graph-store-set-groups! g groups)
+  (define graph-store-set-groups!
+    (case-lambda
+      ((g groups) (set-groups! g groups '()))
+      ((g groups small) (set-groups! g groups small))))
+
+  (define (set-groups! g groups small)
     (let ((db (graph-db g)) (t (now)))
       (call-with-sqlite-transaction db
         (lambda ()
@@ -586,8 +632,83 @@
                         (sqlite-run db "UPDATE node SET pending = 1 WHERE node_id = ?"
                                     (list (cdr m)))))))
              groups)
+            (write-step-groups! db small)
             (sqlite-run db "UPDATE split SET node_id = (SELECT coalesce(max(node_id), 0) FROM node)" '()))))
       (void)))
+
+  ;; -------------------------------------------------------------------------
+  ;; The group of one step
+  ;; -------------------------------------------------------------------------
+
+  ;; The edges that say what belongs together. follows joins all steps in
+  ;; time and recalled joins an input to whatever its context held.
+  (define grouping-edges
+    "(SELECT src, dst, weight FROM edge WHERE kind NOT IN ('follows', 'recalled', 'summarises'))")
+
+  ;; Those edges as lists (src dst weight), for a full split.
+  (define (graph-store-grouping-edges g)
+    (map vector->list
+         (sqlite-query (graph-db g) (string-append "SELECT src, dst, weight FROM " grouping-edges) '())))
+
+  ;; The name of a step's group, or #f when there is no such step.
+  (define (graph-store-group g id)
+    (let ((r (ids g "SELECT grp FROM step_group WHERE node_id = ?" id)))
+      (and (pair? r) (car r))))
+
+  ;; The group of the newest step before this one, or #f when there is none.
+  (define (group-before g id)
+    (let ((r (ids g "SELECT grp FROM step_group WHERE node_id < ? ORDER BY node_id DESC LIMIT 1" id)))
+      (and (pair? r) (car r))))
+
+  ;; The group of the newest step, or #f when the graph is empty.
+  (define (graph-store-current-group g) (group-before g (greatest-fixnum)))
+
+  (define (set-group! g id grp)
+    (sqlite-run (graph-db g) "UPDATE step_group SET grp = ? WHERE node_id = ?" (list grp id)))
+
+  ;; Sums weight * count over rows, exactly, as the full split does.
+  (define (exact-sum rows weight count)
+    (apply + (map (lambda (r) (* (exact (vector-ref r weight)) (vector-ref r count))) rows)))
+
+  ;; Moves the newest step to the group a full split would first move it to:
+  ;; the one it gains the most modularity from. The group of the step before
+  ;; it wins a tie. Returns the group, or #f, changing nothing, when no edge
+  ;; that counts joins the step to another.
+  (define (graph-store-place! g id)
+    (define (query sql . args)
+      (sqlite-query (graph-db g) sql args))
+    (let ((rows (query (string-append
+                         "SELECT s.grp, e.weight, count(*) FROM
+                            (SELECT dst AS n, weight FROM " grouping-edges " WHERE src = ?1
+                             UNION ALL SELECT src, weight FROM " grouping-edges " WHERE dst = ?1) e
+                          JOIN step_group s ON s.node_id = e.n GROUP BY s.grp, e.weight") id)))
+      ;; Each group with an edge to the step, and the weight that joins them.
+      (define links
+        (let ((h (make-eqv-hashtable)))
+          (for-each (lambda (r)
+                      (hashtable-update! h (vector-ref r 0) (lambda (w) (+ w (exact-sum (list r) 1 2))) 0))
+                    rows)
+          (vector->list (hashtable-cells h))))
+      (define (total c)
+        (exact-sum (query (string-append
+                            "SELECT weight, count(*) FROM
+                               (SELECT weight FROM " grouping-edges " JOIN step_group ON node_id = src WHERE grp = ?1
+                                UNION ALL
+                                SELECT weight FROM " grouping-edges " JOIN step_group ON node_id = dst WHERE grp = ?1)
+                             GROUP BY weight") c)
+                   0 1))
+      (and (pair? rows)
+           (let* ((two-m (* 2 (exact-sum (query (string-append "SELECT weight, count(*) FROM " grouping-edges
+                                                               " GROUP BY weight"))
+                                         0 1)))
+                  (best (louvain-best-group links total two-m (exact-sum rows 1 2) (group-before g id))))
+             (set-group! g id best)
+             best))))
+
+  ;; Puts a step in the group of the step before it. The first step keeps its own.
+  (define (graph-store-stay! g id)
+    (let ((grp (group-before g id)))
+      (when grp (set-group! g id grp))))
 
   (define (hashtable-entries->alist h)
     (let-values (((ks vs) (hashtable-entries h)))

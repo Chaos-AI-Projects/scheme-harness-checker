@@ -360,7 +360,9 @@
          (__ (run tools "memory_note" "text" "deploy port 9443" "revises" a)))
     (assert-true "joined to the note it matches" (graph-store-edge-weight g 2 a "related"))
     (assert-true "a correction too" (graph-store-edge-weight g 3 2 "related"))
-    (assert-equal "but not to the note it corrects" (graph-store-edge-weight g 3 a "related") #f)))
+    (assert-equal "but not to the note it corrects" (graph-store-edge-weight g 3 a "related") #f)
+    (assert-equal "and each is placed in the group of the note it joins"
+                  (map (lambda (id) (graph-store-group g id)) (list a 2 3)) (list a a a))))
 
 (display "\nTest 14d: what the memory tools write around a memory is no topic\n")
 ;; At a floor of one, a single word the tools wrote in both would join them.

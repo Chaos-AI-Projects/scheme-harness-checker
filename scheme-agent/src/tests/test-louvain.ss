@@ -70,4 +70,16 @@
   (assert-equal "groups come by smallest member" (map car groups) (sort < (map car groups)))
   (assert-equal "the same split every time" (louvain-groups ring) groups))
 
+(display "\nTest 4: one node's move, the rule the split itself uses\n")
+;; Groups 7 and 9 have these degrees; the graph's edge weights sum to 10.
+(define (total c) (case c ((7) 12) ((9) 4) (else 0)))
+(assert-equal "a small group gains more than a large one with the same tie"
+              (louvain-best-group '((7 . 1) (9 . 1)) total 20 2 7) 9)
+(assert-equal "a strong tie to the large one outweighs that"
+              (louvain-best-group '((9 . 1) (7 . 3)) total 20 4 9) 7)
+(assert-equal "on a tie the node stays" (louvain-best-group '((3 . 1) (4 . 1)) total 20 2 4) 4)
+(assert-equal "or else goes to the smallest number" (louvain-best-group '((4 . 1) (3 . 1)) total 20 2 9) 3)
+(assert-equal "a group it has no edge to can still be its home"
+              (louvain-best-group '((7 . 1)) total 11 1 3) 3)
+
 (test-exit)

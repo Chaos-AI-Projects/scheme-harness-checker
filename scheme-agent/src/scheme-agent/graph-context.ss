@@ -68,7 +68,7 @@
     "Index of your memory. Each entry is [id summary] then what one group of memories holds, without the details. If the memories below do not already hold what you need, read a group with memory_get and its id before you say that you do not know.\n")
 
   (define graph-context-arrived-header
-    "New entries, in full, their continuation lines indented by two spaces. Go on with what the last user entry asks for.\n")
+    "New entries, in full, their continuation lines indented by two spaces. Go on with what the first user entry here asks for, as any later ones change it.\n")
 
   ;; Continuation lines are indented, so every line that starts at the
   ;; margin starts an entry.

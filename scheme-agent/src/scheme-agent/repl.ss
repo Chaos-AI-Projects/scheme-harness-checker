@@ -7,6 +7,7 @@
           parse-cli-args
           default-system-prompt
           run-repl
+          read-input
           ;; Exported for testing
           handle-user-message)
   (import (chezscheme)

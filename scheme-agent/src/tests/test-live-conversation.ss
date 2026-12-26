@@ -15,6 +15,7 @@
         (scheme-agent llm-client)
         (scheme-agent tool-registry)
         (scheme-agent repl)
+        (scheme-agent tools ask-user)
         (scheme-agent http)
         (chaos json)
         (tests test-utils))
@@ -353,6 +354,87 @@
       (length (last-conversation)))))
 (assert-equal "group" (repl-messages) 3)
 (assert-equal "input" (parameterize ((graph-segment-group? #f)) (repl-messages)) 1)
+
+(display "\nTest 15: the model asks in the middle of a line\n")
+;; Calls ask_user once per question, in one message.
+(define (asks . questions)
+  (vector (cons "content"
+                (let loop ((qs questions) (id "q"))
+                  (if (null? qs)
+                      '()
+                      (cons (vector (cons "type" "tool_use") (cons "id" id) (cons "name" "ask_user")
+                                    (cons "input" (vector (cons "question" (car qs)))))
+                            (loop (cdr qs) (string-append id "q"))))))
+          (cons "stop_reason" "tool_use")))
+;; An agent whose user answers with these lines, and is then gone.
+(define (asking-agent g calls . answers)
+  (make-agent client "sys"
+              (list fetch (ask-user-tool (lambda (prompt)
+                                           (and (pair? answers)
+                                                (let ((a (car answers))) (set! answers (cdr answers)) a)))))
+              calls g))
+(define (edge? g src dst kind) (and (graph-store-edge-weight g src dst kind) #t))
+(define (label g id) (graph-node-label (graph-store-get g id)))
+(let* ((g (fresh)) (agent (asking-agent g 10 "two litres")) (live (make-live-conversation)))
+  (script! (asks "How much?") (says "Done."))
+  (assert-equal "the answer" (agent-run-live agent live "garden tulips need water" big) "Done.")
+  (assert-equal "goes on as the call's result"
+                (caddr (last-conversation))
+                (make-tool-result-message (list (make-tool-result "q" "two litres"))))
+  (assert-equal "is a user line" (label g 3) "user")
+  (assert-true "joined to the question" (edge? g 3 2 "result_of"))
+  (assert-true "which the reply comes from" (edge? g 4 3 "triggered_by"))
+  (assert-equal "while it answers the line that was typed"
+                (map (lambda (id) (edge? g 4 id "result_of")) '(1 3)) '(#t #f)))
+
+(let* ((g (fresh)) (agent (asking-agent g 2 "two litres")) (live (make-live-conversation)))
+  (script! (fetches "nothing") (asks "How much?") (fetches "more") (fetches "and more") (says "never asked for"))
+  (agent-run-live agent live "garden tulips need water" big)
+  (assert-equal "an answer starts the budget of calls again" (length (conversations)) 4))
+(let* ((g (fresh)) (agent (asking-agent g 2)) (live (make-live-conversation)))
+  (script! (asks "How much?") (asks "How much?") (says "never asked for"))
+  (agent-run-live agent live "garden tulips need water" big)
+  (assert-equal "no answer does not" (length (conversations)) 2)
+  (assert-equal "and is not the user's" (label g 3) "result"))
+
+(let* ((g (fresh)) (agent (asking-agent g 10 "the blue one" "at noon")) (live (make-live-conversation)))
+  (script! (says "Renewed.") (says "Noted."))
+  (agent-run-live agent live "renew staging certificate today" big)
+  (agent-run-live agent live "garden tulips need water" big)
+  (script! (asks "Which?") (asks "When?") (fetches "staging certificate must renew") (says "Done."))
+  (agent-run-live agent live "and now?" big)
+  (assert-equal "a boundary later in the line" (map length (conversations)) '(3 5 7 1))
+  (assert-true "shows the request, then what was asked and answered since, then the results"
+               (ends-with? (opening)
+                           (arrived "[5 user] and now?\n"
+                                    "[6 tool_call] ask_user {\"question\": \"Which?\"}\n" "[7 user] the blue one\n"
+                                    "[8 tool_call] ask_user {\"question\": \"When?\"}\n" "[9 user] at noon\n"
+                                    "[11 result fetch] staging certificate must renew\n")))
+  (script! (says "Renewed."))
+  (agent-run-live agent live "boil fresh pasta tonight" big)
+  (assert-true "the next line does not show them again"
+               (ends-with? (opening) (string-append "\n" (arrived "[15 user] boil fresh pasta tonight\n")))))
+(let* ((g (fresh)) (agent (asking-agent g 10 "staging certificate must renew")) (live (make-live-conversation)))
+  (script! (says "Renewed.") (says "Noted."))
+  (agent-run-live agent live "renew staging certificate today" big)
+  (agent-run-live agent live "garden tulips need water" big)
+  (script! (asks "What next?") (says "Done."))
+  (agent-run-live agent live "and now?" 200)
+  (assert-true "an answer that opens the conversation has its question with it, once"
+               (ends-with? (opening)
+                           (arrived "[5 user] and now?\n" "[6 tool_call] ask_user {\"question\": \"What next?\"}\n"
+                                    "[7 user] staging certificate must renew\n"))))
+(let* ((g (fresh)) (agent (asking-agent g 10 "the blue one" "at noon")) (live (make-live-conversation)))
+  (script! (asks "Which?" "When?") (says "Done."))
+  (agent-run-live agent live "garden tulips need water" 200)
+  (assert-true "two questions in one message stand before their answers, as they were recorded"
+               (ends-with? (opening)
+                           (arrived "[1 user] garden tulips need water\n"
+                                    "[2 tool_call] ask_user {\"question\": \"Which?\"}\n"
+                                    "[3 tool_call] ask_user {\"question\": \"When?\"}\n"
+                                    "[4 user] the blue one\n" "[5 user] at noon\n"))))
+(assert-true "the opening points at the request, which is always first"
+             (string-contains graph-context-arrived-header "what the first user entry here asks for, as any later ones change it."))
 
 (close-port server-stdin)
 (test-exit)

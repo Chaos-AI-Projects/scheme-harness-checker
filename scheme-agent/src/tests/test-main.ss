@@ -151,6 +151,12 @@
               texts)
          p)))))
 
+;; The names of the tools main.ss offers the model with this flag.
+(define (tools-offered base flag)
+  (run-main-with base flag "hello\n")
+  (map (lambda (t) (json-ref t "name" ""))
+       (json-ref (json-read (open-string-input-port (cdr (http-get (string-append base "/last") '())))) "tools" '())))
+
 (display "=== scheme-agent main.ss ===\n\n")
 (let ((base (start-server)))
   (display "Test 1: with no flag the graph lives in memory\n")
@@ -306,6 +312,21 @@
                (contains? (run-main base "--segment turn")
                           "Error: --segment must be input or group, got: turn"))
   (assert-equal "and exits 1" (main-status base "--segment turn") 1)
+
+  (display "\nTest 10: the model can ask the user with --segment group only\n")
+  (let ((others '("rest_api_call" "execute_scheme_code" "memory_search" "memory_get" "memory_note")))
+    (assert-equal "input" (tools-offered base "") others)
+    (assert-equal "group" (tools-offered base "--segment group")
+                  (append (list-head others 2) '("ask_user") (list-tail others 2))))
+  (remove-db graph-path)
+  (http-post (string-append base "/script") '()
+             "[{\"content\": [{\"type\": \"tool_use\", \"id\": \"q\", \"name\": \"ask_user\", \"input\": {\"question\": \"Which port?\"}}], \"stop_reason\": \"tool_use\"}]")
+  (let ((out (run-main-with base (string-append "--segment group --graph-memory " graph-path)
+                            "deploy it\n6543\n")))
+    (assert-true "the question is printed, the next line answers it, and the model goes on"
+                 (contains? out "> Which port?\n? ok\n> \nGoodbye.\n")))
+  (assert-equal "the graph has the line, the question, the answer and the reply" (node-kinds graph-path)
+                '("tool_result" "tool_call" "tool_result" "reply"))
 
   (remove-db mem-path)
   (when (file-exists? conv-path) (delete-file conv-path))

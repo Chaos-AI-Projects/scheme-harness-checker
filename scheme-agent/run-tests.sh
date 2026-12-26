@@ -56,6 +56,7 @@ UNIT_TESTS=(
   "src/tests/test-repl.ss"
   "src/tests/test-repl-edge.ss"
   "src/tests/test-tool-registry.ss"
+  "src/tests/test-ask-user.ss"
   "src/tests/test-safety.ss"
   "src/tests/test-agent-loop-edge.ss"
   "src/tests/test-llm-client-edge.ss"

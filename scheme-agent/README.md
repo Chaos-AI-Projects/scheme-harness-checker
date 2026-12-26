@@ -33,6 +33,7 @@ scheme-agent/
     │   ├── tool-registry.ss # Tool registration and dispatch
     │   ├── util.ss          # String/port utilities
     │   └── tools/
+    │       ├── ask-user.ss     # Lets the model ask the user a question
     │       ├── graph.ss        # memory_search, memory_get, memory_note tools
     │       ├── rest-api.ss     # REST API call tool
     │       └── scheme-eval.ss  # Safety-gated Scheme code execution tool
@@ -48,6 +49,7 @@ scheme-agent/
         ├── test-llm-client-edge.ss    # LLM client unit tests (no Ollama)
         ├── test-repl.ss               # REPL command parsing tests
         ├── test-repl-edge.ss          # REPL edge case tests
+        ├── test-ask-user.ss           # The ask_user tool
         ├── test-safety.ss             # Safety gate + scheme-eval tests
         ├── test-sqlite.ss             # libsqlite3 binding tests
         ├── test-fts.ss                # FTS5 query quoting
@@ -171,6 +173,20 @@ last time is longer than half of `--max-context-chars`. An error ends the
 conversation too, and the next line starts a new one. In a graph of a few steps
 almost every line is a boundary, because the split finds a group in each line and
 its reply.
+
+With `group` the model can also ask you a question in the middle of its work, by
+the tool `ask_user`. The REPL prints the question and a `?`, and the next line you
+type that is not blank is the answer. A line that starts with `/` is an answer
+there, not a command. The answer counts as your own words:
+
+- It is a `user` entry in the context, joined to the question.
+- The model may make `--max-iterations` more calls after it, so input that never
+  ends can keep it going without a limit.
+- A conversation that starts anew before the reply shows your request, then each
+  question and answer since, in full.
+
+When the input comes from a file or a pipe, a question takes the next line of it.
+At the end of the input the model is told that there is no answer.
 
 `--graph-memory <file>` keeps the graph in a SQLite file. Without it the graph
 is held in memory and ends with the process.
@@ -355,6 +371,7 @@ edges carry a weight that halves every 30 days since it was last strengthened.
 - `graph-segment-group?` — the parameter `--segment` sets; `#f` until `main.ss` sets it
 - `(graph-relate! g id)` — with it on, joins a result or a note to the earlier ones on its topic
 - `(graph-place! g id)` — with it on, gives a step just recorded its group
+- `(graph-asked g line)` — the questions the model asked since that user line, with their answers
 - `graph-related-floor` — the parameter for how many topic words a match must share; 3
 
 ### `(scheme-agent graph-context)`
@@ -388,6 +405,7 @@ Core agent loop: prompt -> LLM -> tool dispatch -> repeat.
 Interactive REPL with slash commands.
 
 - `(run-repl agent max-context-chars)` — start the REPL loop
+- `(read-input prompt)` — shows the prompt and returns the line typed, `#f` at the end of the input
 - `(parse-command input)` — parse `/command arg` input, returns `(values cmd arg)` or `(values #f input)`
 - `(parse-cli-args args)` — parse CLI args into alist with defaults
 - `(default-system-prompt)` — built-in system prompt string
@@ -400,6 +418,9 @@ Harness-checker safety gate. Validates Scheme code before execution.
 - `(validate-scheme-code code config)` — validate with custom config
 - `(make-safety-config libdirs program whitelist signatures depth)` — custom config
 - `(default-safety-config)` — default config: the checker in this repository
+
+### `(scheme-agent tools ask-user)`
+- `(ask-user-tool read-input)` — the tool `ask_user`; `read-input` is as in `(scheme-agent repl)`
 
 ### `(scheme-agent tools rest-api)`
 Built-in REST API tool: `rest_api_call`.

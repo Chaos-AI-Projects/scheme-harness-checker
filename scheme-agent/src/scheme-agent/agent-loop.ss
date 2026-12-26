@@ -169,8 +169,17 @@
   ;; Agent loop with external history management
   ;; -------------------------------------------------------------------------
 
+  ;; Whether the user answered a question the model asked by ask_user in
+  ;; this round of tools.
+  (define (user-answered? blocks results)
+    (exists (lambda (block result)
+              (and (equal? (content-block-tool-name block) "ask_user")
+                   (not (json-ref result "is_error" #f))))
+            blocks results))
+
   ;; Calls the model and runs the tools it asks for, until it answers or
-  ;; has been called max-iterations times. Returns the text of the answer, the
+  ;; has been called max-iterations times since the user last typed a line,
+  ;; at the prompt or for ask_user. Returns the text of the answer, the
   ;; messages before it, and its content, or #f for that when the budget ran
   ;; out; the text is then the best the model said on the way.
   ;;
@@ -201,7 +210,7 @@
                        (result-ids (if g (graph-record-results! g calls tool-results) '())))
                   (loop (advance msgs (list assistant-msg (make-tool-result-message tool-results)) result-ids)
                         (append said (list assistant-msg))
-                        (+ iterations 1)
+                        (if (user-answered? tool-use-blocks tool-results) 0 (+ iterations 1))
                         (graph-next-received received result-ids)))
                 ;; An answer, or a stop the loop does not know: the text is
                 ;; what there is, or the thinking when there is none.
@@ -323,10 +332,12 @@
            (all (join-messages msgs new)))
       (define (open! seed cause)
         ;; The user's request is shown in full, whether or not it came now:
-        ;; the context may not have room for it.
+        ;; the context may not have room for it. So is what the user
+        ;; answered since, with the questions.
         (let-values (((text recalled)
                       (graph-context-opening g (graph-node-description (graph-store-get g seed)) budget
-                                             (if (memv line ids) ids (cons line ids)))))
+                                             (let ((words (cons line (graph-asked g line))))
+                                               (append words (remp (lambda (id) (memv id words)) ids))))))
           (recall! g cause recalled)
           (list (make-message "user" text))))
       (define (enter!)

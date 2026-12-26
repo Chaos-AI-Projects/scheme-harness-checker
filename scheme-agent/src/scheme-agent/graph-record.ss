@@ -43,6 +43,7 @@
           graph-related-floor
           graph-segment-group?
           graph-next-received
+          graph-asked
           graph-current-received
           graph-current-call)
   (import (chezscheme)
@@ -71,6 +72,18 @@
   ;; under these ids. A batch of none leaves it as it was.
   (define (graph-next-received received result-ids)
     (if (and (graph-segment-group?) (pair? result-ids)) result-ids received))
+
+  ;; The questions the model asked by ask_user since the user line line, each
+  ;; with its answer, as ids in time order. line is the newest one the user
+  ;; typed at the prompt: such a line answers no call.
+  (define (graph-asked g line)
+    (sort <
+     (apply append
+      (map vector->list
+           (sqlite-query (graph-store-db g)
+             "SELECT edge.dst, edge.src FROM edge JOIN node ON node.node_id = edge.src
+               WHERE edge.kind = 'result_of' AND edge.src > ? AND node.source = 'ask_user'"
+             (list line))))))
 
   (define (trigger-edges! g id received)
     (for-each (lambda (r) (graph-store-add-edge! g id r "triggered_by" 1.0)) received))

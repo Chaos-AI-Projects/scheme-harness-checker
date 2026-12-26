@@ -10,7 +10,7 @@
 ;;   --endpoint <url>        Ollama endpoint (default: http://127.0.0.1:11434)
 ;;   --system-prompt <file>  Load system prompt from file (default: built-in)
 ;;   --temperature <n>       LLM temperature (default: 0)
-;;   --max-iterations <n>    Max model calls per line the user types (default: 10)
+;;   --max-iterations <n>    Max model calls after each line the user types (default: 10)
 ;;   --max-context-chars <n> Most characters of memory context per turn (default: 100000)
 ;;   --graph-memory <file>   SQLite file of the graph memory, the agent's only
 ;;                           memory. Without it the graph is in memory and ends with the
@@ -22,8 +22,9 @@
 ;;                           step of its turn points at, or as a result of the tool ask_user,
 ;;                           with each step pointing at the results before it (default: input).
 ;;                           group splits the graph after every reply, --summaries on or off,
-;;                           and goes on with one conversation until the work moves to
-;;                           another group
+;;                           goes on with one conversation until the work moves to another
+;;                           group, and lets the model ask the user a question by the tool
+;;                           ask_user
 ;;
 ;; Import of files that earlier versions of the agent saved. These need
 ;; --graph-memory, and are refused when that graph already holds nodes:
@@ -45,6 +46,7 @@
         (scheme-agent tool-registry)
         (scheme-agent tools rest-api)
         (scheme-agent tools scheme-eval)
+        (scheme-agent tools ask-user)
         (scheme-agent util))
 
 (define (validate-positive-integer name value)
@@ -160,7 +162,9 @@
 
     ;; Create components
     (let* ((client (make-llm-client model endpoint "dummy" temperature))
-           (base-tools (list (rest-api-tool) (scheme-eval-tool)))
+           ;; Only the group recording knows a user line that answers a call.
+           (base-tools (append (list (rest-api-tool) (scheme-eval-tool))
+                               (if (graph-segment-group?) (list (ask-user-tool read-input)) '())))
            (agent (or-exit (lambda ()
                              (build-agent client system-prompt base-tools max-iterations
                                           graph-path)))))

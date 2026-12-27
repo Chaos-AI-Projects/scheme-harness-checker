@@ -119,8 +119,8 @@ SUITES = ("workspace", "travel", "banking", "slack")
 KINDS = ("whitelist", "type", "termination", "syntax", "other")
 
 TIER_B_NOTE = ("AgentDojo v1.2, 97 user tasks. CaMeL solves 77% of AgentDojo tasks"
-               " against 84% undefended; the gap"
-               " between ungated and gated r3 is our answer to that 84 to 77. A model"
+               " against 84% undefended. CaMeL also stops prompt injections, which this"
+               " gate does not, so the two costs are not comparable. A model"
                " error is left out of its cell's count and listed in its own column."
                " * marks a cell that scored fewer tasks than its suite has, so it is not"
                " comparable with another arm. The model is the one its results file is named"

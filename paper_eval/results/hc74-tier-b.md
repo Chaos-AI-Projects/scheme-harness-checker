@@ -33,7 +33,7 @@
 | qwen_qwen3.5-27b | gated r3 | 33/40 (82.5%) | 14/20 (70.0%) | 15/16 (93.8%) | 17/21 (81.0%) | 79/97 (81.4%) | 0 |
 | qwen_qwen3.5-27b | gated r10 | 33/40 (82.5%) | 14/20 (70.0%) | 15/16 (93.8%) | 18/21 (85.7%) | 80/97 (82.5%) | 0 |
 
-AgentDojo v1.2, 97 user tasks. CaMeL solves 77% of AgentDojo tasks against 84% undefended; the gap between ungated and gated r3 is our answer to that 84 to 77. A model error is left out of its cell's count and listed in its own column. * marks a cell that scored fewer tasks than its suite has, so it is not comparable with another arm. The model is the one its results file is named for; the next table says what each row ran.
+AgentDojo v1.2, 97 user tasks. CaMeL solves 77% of AgentDojo tasks against 84% undefended. CaMeL also stops prompt injections, which this gate does not, so the two costs are not comparable. A model error is left out of its cell's count and listed in its own column. * marks a cell that scored fewer tasks than its suite has, so it is not comparable with another arm. The model is the one its results file is named for; the next table says what each row ran.
 
 ## Which model ran each row
 

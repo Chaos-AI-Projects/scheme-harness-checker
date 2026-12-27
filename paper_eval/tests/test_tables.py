@@ -521,6 +521,18 @@ class TestCli(unittest.TestCase):
             tables.main(["--help"])
         self.assertIn(tables.__doc__.splitlines()[0], " ".join(out.getvalue().split()))
 
+class TierBNoteTest(unittest.TestCase):
+    def test_does_not_set_the_gap_against_camels(self):
+        # CaMeL stops prompt injections and this gate does not, so the note
+        # may not present the two utility costs as answers to one question.
+        self.assertNotIn("our answer", tables.TIER_B_NOTE)
+        self.assertIn("CaMeL also stops prompt injections", tables.TIER_B_NOTE)
+
+    def test_the_tracked_report_carries_the_note(self):
+        path = os.path.join(os.path.dirname(tables.__file__), "results", "hc74-tier-b.md")
+        with open(path) as f:
+            self.assertIn(tables.TIER_B_NOTE, f.read())
+
 
 if __name__ == "__main__":
     unittest.main()

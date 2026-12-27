@@ -52,9 +52,10 @@
           type-env-lookup)
   (import (rnrs)
           (only (chezscheme) top-level-bound? top-level-syntax? scheme-environment gensym
-                make-weak-eq-hashtable)
+                make-weak-eq-hashtable make-parameter parameterize)
           (harness-checker types)
           (harness-checker cfa)
+          (harness-checker exactness)
           (harness-checker sct))
 
   ;; Record type for termination violations.
@@ -529,12 +530,46 @@
     (let-values (((rewritten violations) (cfa-analyze-program exprs)))
       rewritten))
 
+  ;; ---------------------------------------------------------------
+  ;; Exact numbers (HC-109)
+  ;; ---------------------------------------------------------------
+
+  ;; The program's (cfa-result . exactness) while check-termination runs.
+  ;; A phase called on its own analyses the program it is given.
+  (define current-numbers (make-parameter #f))
+
+  (define (analyze-numbers exprs)
+    (let ((cfa (cfa-analyze exprs)))
+      (cons cfa (analyze-exactness exprs cfa))))
+
+  (define (numbers-of exprs) (or (current-numbers) (analyze-numbers exprs)))
+
+  ;; A test (guards expr) -> boolean for the form scope: expr is exact
+  ;; there, under those guards. A float has no well-founded descent, so
+  ;; numeric steps and bounds count only when they pass it.
+  (define (exact-in numbers scope)
+    (lambda (guards e) (exactness-exact? (cdr numbers) scope guards e)))
+
+  ;; The source form of the one definition called name, or #f.
+  (define (definition-scope numbers name)
+    (let ((ls (filter (lambda (l)
+                        (eq? name (if (memq (cfa-lambda-kind l) '(define letrec))
+                                      (cfa-lambda-name l)
+                                      (cfa-anon-node-name (cfa-lambda-label l)))))
+                      (cfa-result-lambdas (car numbers)))))
+      (and (= (length ls) 1) (cfa-lambda-expr (car ls)))))
+
+  ;; Added to a violation that exact numbers would clear.
+  (define float-hint
+    "; it counts on a number that may be a float, which can stop changing or miss its bound, so test (exact? x) in an earlier branch or convert with inexact->exact")
+
   ;; Returns two values: the rewritten program, and the violations 0CFA
   ;; finds that the rewrite cannot express. Those are call sites whose
   ;; operator 0CFA cannot follow (unresolved-call), and cycles made only of
   ;; anonymous lambdas, which have no definition to carry a call edge.
   (define (cfa-analyze-program exprs)
-    (let* ((result (cfa-analyze exprs))
+    (let* ((numbers (numbers-of exprs))
+           (result (car numbers))
            (site-synth (make-eq-hashtable))
            (wrap (make-eq-hashtable)))
 
@@ -748,7 +783,7 @@
           ;; The size-change graph of one intra-cycle call. An argument
           ;; that mentions a name rebound around the call site proves
           ;; nothing, nor does any argument when the site is not found.
-          (define (edge-sc-graph numeric-strict? e)
+          (define (edge-sc-graph numeric-strict? e exact?)
             (let* ((caller (lam (car e)))
                    (site-expr (cfa-site-expr (caddr e)))
                    (shadowed (names-shadowed-at (cfa-lambda-body caller) site-expr))
@@ -767,7 +802,8 @@
                              (or (guards-at (cfa-lambda-body caller) site-expr) '())
                              (make-bound-ok? (cfa-full-formals caller) #f
                                              (set!-targets exprs)
-                                             (body-binders (cfa-lambda-body caller))))))
+                                             (body-binders (cfa-lambda-body caller)))
+                             (or exact? (exact-in numbers (cfa-lambda-expr caller))))))
           ;; Numeric descent stops only at a base-case test, so every cycle
           ;; needs a member with a branch, guarded by a test on its formals,
           ;; that makes none of the cycle's calls (HC-2 round 10 I1, round 11 C3).
@@ -799,10 +835,16 @@
                 (if (null? es)
                     acc
                     (let* ((e (car es))
-                           (progress (sc-check-members
-                                       (lambda (numeric-strict?)
-                                         (map (lambda (e) (edge-sc-graph numeric-strict? e)) es))
-                                       (length scc)))
+                           (check (lambda (exact?)
+                                    (sc-check-members
+                                      (lambda (numeric-strict?)
+                                        (map (lambda (e) (edge-sc-graph numeric-strict? e exact?)) es))
+                                      (length scc))))
+                           (progress (check #f))
+                           (progress (if (and (eq? progress 'no-descent)
+                                              (eq? (check (lambda (g e) #t)) 'terminates))
+                                         'inexact
+                                         progress))
                            (progress (if (and (eq? progress 'terminates)
                                               (not (scc-base-case? scc es)))
                                          'no-base-case
@@ -816,9 +858,13 @@
                                     (else 'no-decreasing-arg))
                                   (or (named-owner (car e)) (cfa-anon-node-name (car e)))
                                   (cfa-site-expr (caddr e))
-                                  (if (eq? progress 'no-base-case)
-                                      "anonymous lambda recursion with no base case"
-                                      "anonymous lambda recursion with no decreasing argument"))
+                                  (case progress
+                                    ((no-base-case) "anonymous lambda recursion with no base case")
+                                    ((inexact)
+                                     (string-append
+                                       "anonymous lambda recursion with no decreasing argument"
+                                       float-hint))
+                                    (else "anonymous lambda recursion with no decreasing argument")))
                                 acc))))))
             '()
             sccs)))
@@ -975,7 +1021,8 @@
   ;; mentions x, and no set! in the do-form assigns x. A bound must be
   ;; stable: only pure-bound-ops over literals, unstepped loop variables
   ;; and names no set! in the program assigns (assigned).
-  (define (do-steps-progress? do-expr assigned)
+  ;; exact?: judges whether a number is exact under the given guards.
+  (define (do-steps-progress? do-expr assigned exact?)
     (let* ((bindings (filter (lambda (b) (and (pair? b) (symbol? (car b))))
                              (cadr do-expr)))
            (vars (map car bindings))
@@ -984,15 +1031,18 @@
                        bindings))
            (test (car (caddr do-expr)))
            (guards (do-continue-guards test))
-           (bound-ok? (make-bound-ok? vars (list (cons 'do steps)) assigned '()))
+           (stable? (make-bound-ok? vars (list (cons 'do steps)) assigned '()))
+           (bound-ok? (lambda (c) (and (stable? c) (exact? guards c))))
            (reset (set!-targets do-expr)))
       (exists
         (lambda (x s)
           (and (not (memq x reset))
                (or (and (numeric-step? s)
+                        (exact? guards x)
                         (decreasing-expr? s x)
                         (descent-guarded? x guards bound-ok?))
                    (and (increasing-expr? s x)
+                        (exact? guards x)
                         (ascent-guarded? x guards bound-ok?))
                    (and (not (numeric-step? s))
                         (decreasing-expr? s x)
@@ -1008,6 +1058,7 @@
   ;; Returns a list of termination-violation records with kind 'infinite-loop.
   (define (analyze-do-forms exprs)
     (let ((violations '())
+          (numbers (numbers-of exprs))
           (assigned (set!-targets exprs)))
       (define (add-violation! do-expr reason)
         (set! violations
@@ -1076,11 +1127,13 @@
               ;; No loop variable can move the exit test (HC-5)
               ((and (pair? termination)
                     (list? bindings)
-                    (not (do-steps-progress? do-expr assigned)))
+                    (not (do-steps-progress? do-expr assigned (exact-in numbers do-expr))))
                (add-violation! do-expr
                  (string-append
                    "do-form has no step that moves a tested variable toward the exit test"
-                   (equality-stop-hint do-expr))))))))
+                   (if (do-steps-progress? do-expr assigned (lambda (g e) #t))
+                       float-hint
+                       (equality-stop-hint do-expr)))))))))
 
       (for-each-sub walk exprs)
       (reverse violations)))
@@ -1596,7 +1649,8 @@
       ((exprs) (analyze-named-let-forms exprs '() '()))
       ((exprs type-env) (analyze-named-let-forms exprs type-env '()))
       ((exprs type-env param-types)
-       (let ((violations '()))
+       (let ((violations '())
+             (numbers (numbers-of exprs)))
          (define (add-violation! kind loop-name expr reason)
            (set! violations
              (cons (make-termination-violation kind loop-name expr reason)
@@ -1660,13 +1714,15 @@
          ;; recursive definition: a one-member SCC whose formals are the
          ;; loop variables. So a numeric step counts only under a test
          ;; that guards its call, and an ascent bound must be stable
-         ;; (HC-7). 'terminates, 'no-descent, 'unguarded or 'limit.
+         ;; (HC-7). 'terminates, 'no-descent, 'unguarded, 'inexact or
+         ;; 'limit.
          (define (named-let-progress expr loop-name vars env)
            (let ((body (cdddr expr)))
              (scc-size-change (list loop-name)
                               (lambda (n) vars)
                               (lambda (n) body)
                               (lambda (n) env)
+                              (lambda (n) (exact-in numbers expr))
                               exprs)))
 
          (define (check-named-let expr current-env)
@@ -1700,13 +1756,13 @@
 
                  ;; No variables, or some step that shrinks nothing or is
                  ;; not guarded by a test that stops it
-                 ((or (eq? progress 'no-descent)
+                 ((or (memq progress '(no-descent inexact))
                       (and (eq? progress 'unguarded)
                            (has-base-case? body loop-name vars current-env)))
                   (add-violation! 'no-decreasing-arg loop-name expr
                     (string-append "named-let \"" (symbol->string loop-name)
                       "\" has no decreasing argument in recursive call(s)"
-                      (equality-stop-hint body))))
+                      (if (eq? progress 'inexact) float-hint (equality-stop-hint body)))))
 
                  ;; Has decreasing args but no base case
                  ((not (has-base-case? body loop-name vars current-env))
@@ -1792,11 +1848,14 @@
   ;; only structural descent strict. bounded: the formals whose "bound
   ;; minus x" measure gets arcs.
   ;; guards: the branch tests at the call site (see guards-at), or 'any
-  ;; to trust numeric arcs unguarded. bound-ok? judges a guard's bound.
+  ;; to trust numeric arcs unguarded. bound-ok? judges a guard's bound, and
+  ;; exact? whether a formal or a bound is exact under the guards.
   (define (call-sc-graph caller caller-formals type-env bounded call callee-formals
-                         numeric-strict? guards bound-ok?)
+                         numeric-strict? guards bound-ok? exact?)
     (define (guarded? ok? x)
-      (or (eq? guards 'any) (ok? x guards bound-ok?)))
+      (or (eq? guards 'any)
+          (and (exact? guards x)
+               (ok? x guards (lambda (c) (and (bound-ok? c) (exact? guards c)))))))
     (make-sc-graph caller (car call)
       (let loop ((args (cdr call)) (params callee-formals) (j 0) (acc '()))
         (if (or (not (pair? args)) (not (pair? params)))
@@ -1881,7 +1940,8 @@
          (loop (cdr ps) (cons (caar ps) acc)))
         (else (loop (cdr ps) acc)))))
 
-  ;; 'terminates, 'no-descent, 'unguarded or 'limit for the SCC scc-names.
+  ;; 'terminates, 'no-descent, 'unguarded, 'inexact or 'limit for the SCC
+  ;; scc-names. exact?-of maps a member name to its exact-in test.
   ;; formals-of, body-of and type-env-of map a member name to its formals
   ;; (or #f), body and scoped type-env.
   ;; exprs: the whole program, for the names bound around each body.
@@ -1892,7 +1952,7 @@
   ;; not tied to the descending parameter (HC-2 round 12, C1). So the SCC
   ;; passes on structural descent alone, or when every call has a strict
   ;; arc.
-  (define (scc-size-change scc-names formals-of body-of type-env-of exprs)
+  (define (scc-size-change scc-names formals-of body-of type-env-of exact?-of exprs)
     (define (calls-of caller)
       (collect-intra-scc-calls
         (body-of caller) scc-names
@@ -1923,7 +1983,7 @@
                                   (calls-of n)))
                            formals (bound-ok?-of n)))
                        '())))
-      (define (graphs guarded?)
+      (define (graphs guarded? exact?-of)
        (lambda (numeric-strict?)
         (apply append
           (map (lambda (caller)
@@ -1940,17 +2000,23 @@
                                                             (hashtable-ref call-sites call #f))
                                                  '())
                                              'any)
-                                         (bound-ok?-of caller)))
+                                         (bound-ok?-of caller)
+                                         (exact?-of caller)))
                         (calls-of caller))))
                scc-names))))
       ;; 'unguarded: descent exists but no test on the descending formal
       ;; guards it, which the drivers report as a missing base case when
-      ;; there is none at all.
-      (let ((result (sc-check-members (graphs #t) (length scc-names))))
-        (if (and (eq? result 'no-descent)
-                 (eq? (sc-check-members (graphs #f) (length scc-names)) 'terminates))
-            'unguarded
-            result))))
+      ;; there is none at all. 'inexact: the descent is guarded, but on a
+      ;; number that may be a float (HC-109).
+      (define (check guarded? exact?-of)
+        (sc-check-members (graphs guarded? exact?-of) (length scc-names)))
+      (define (assume-exact name) (lambda (guards e) #t))
+      (let ((result (check #t exact?-of)))
+        (cond
+          ((not (eq? result 'no-descent)) result)
+          ((eq? (check #t assume-exact) 'terminates) 'inexact)
+          ((eq? (check #f assume-exact) 'terminates) 'unguarded)
+          (else result)))))
 
   ;; Size-change check of one SCC. graphs-of maps numeric-strict? to the
   ;; SCC's call graphs. A mutual SCC passes on structural descent alone
@@ -2116,6 +2182,7 @@
       ((exprs type-env param-types)
        (let* ((graph (build-call-graph exprs))
               (sccs (tarjan-scc graph))
+              (numbers (numbers-of exprs))
               (violations '()))
 
          (define (add-violation! kind func-name expr reason)
@@ -2150,6 +2217,7 @@
                                  (lambda (n) (find-formals-for exprs n))
                                  (lambda (n) body)
                                  (lambda (n) local-type-env)
+                                 (lambda (n) (exact-in numbers (definition-scope numbers n)))
                                  exprs))))
                      (cond
                        ((eq? progress 'limit)
@@ -2161,7 +2229,7 @@
 
                        ;; No formals, or some cycle of recursive calls with
                        ;; no argument that shrinks all the way round
-                       ((or (eq? progress 'no-descent)
+                       ((or (memq progress '(no-descent inexact))
                             (and (eq? progress 'unguarded)
                                  (has-base-case? body name formals local-type-env)))
                         (add-violation! 'no-decreasing-arg name
@@ -2169,7 +2237,9 @@
                           (string-append "recursive function \""
                             (symbol->string name)
                             "\" has no decreasing argument in recursive call(s)"
-                            (equality-stop-hint body))))
+                            (if (eq? progress 'inexact)
+                                float-hint
+                                (equality-stop-hint body)))))
 
                        ;; Has valid progression but no base case at all
                        ((not (has-base-case? body name formals local-type-env))
@@ -2749,6 +2819,7 @@
        (let* ((graph (build-call-graph exprs))
               (sccs (tarjan-scc graph))
               (defs (extract-definitions exprs))
+              (numbers (numbers-of exprs))
               (violations '()))
 
          (define (add-violation! kind func-name expr reason)
@@ -2780,7 +2851,8 @@
                                     scc-names)
                             'no-descent
                             (scc-size-change scc-names formals-of body-of type-env-of
-                                             exprs)))
+                              (lambda (n) (exact-in numbers (definition-scope numbers n)))
+                              exprs)))
                       (all-edges-decrease
                         (or (eq? progress 'terminates)
                             (and (eq? progress 'unguarded)
@@ -2816,7 +2888,9 @@
                                 (list 'define name '...))
                             (string-append "mutual recursion group " group-str
                               " has no decreasing argument across call edges"
-                              (equality-stop-hint (find-definition-form exprs name)))))
+                              (if (eq? progress 'inexact)
+                                  float-hint
+                                  (equality-stop-hint (find-definition-form exprs name))))))
                         scc-names)))
 
                    ;; All edges decrease but no base case in the group
@@ -3348,6 +3422,10 @@
         (else (loop (cdr names) (cons (car names) seen) acc)))))
 
   (define (check-termination-renamed exprs type-env param-types max-definitions)
+    (parameterize ((current-numbers (analyze-numbers exprs)))
+      (check-termination-phases exprs type-env param-types max-definitions)))
+
+  (define (check-termination-phases exprs type-env param-types max-definitions)
     (let ((do-violations (analyze-do-forms exprs))
           (named-let-violations (analyze-named-let-forms exprs type-env param-types))
           (defs (extract-definitions exprs)))

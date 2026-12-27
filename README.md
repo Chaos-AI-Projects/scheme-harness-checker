@@ -66,6 +66,15 @@ Three violation kinds come from this:
 
 A recursion group needs a base case on every cycle, not just somewhere in the group. The members without a base case of their own must form no cycle, for named groups and anonymous ones alike, so a callee's `(null? l)` does not cover its caller's numeric self-loop.
 
+Numeric steps and bounds count only when they are exact (`exactness.ss`, HC-109). `(- 1e300 1)` is `1e300`, a NaN fails every comparison, and steps of 0.1 pass over 1.0. So `(define (f n) (if (<= n 0) 0 (f (- n 1))))` is accepted with `(f 10)` and rejected with `(f 1e300)`, and a loop that stops only at `(= i 1.0)` is always rejected. The pass follows each number from where it is made to the loop that counts on it. These count as a possible float:
+
+- a float literal, and the result of `sqrt`, `exact->inexact`, `string->number` or a fractional `expt`
+- arithmetic on a possible float, and an element of a list or vector that may hold one
+- the result of a tool, a record accessor or any other procedure the checker does not model
+- every argument of a procedure that the program itself never calls, since its caller is not checked. A procedure the program does call is judged on those calls alone, so check a later call to it along with the program
+
+A program proves a number exact by testing `(exact? n)` in an earlier branch, as in `(cond ((not (exact? n)) 0) ((<= n 0) 0) (else (f (- n 1))))`, or by converting it with `inexact->exact`. The violation is `no-decreasing-arg`, or `infinite-loop` for a `do` loop, and its text says the number may be a float.
+
 Uses a **can-prove model**: functions must be positively proven terminating rather than "not disproven". Configurable definition limit via `--termination-depth N` — programs with more definitions than the limit are blocked with a `definition-limit-exceeded` violation.
 
 ## Known Limitations
@@ -83,7 +92,8 @@ Uses a **can-prove model**: functions must be positively proven terminating rath
 - **Numeric descent is trusted only in place**: `(- x 1)` counts as smaller than `x` only when passed back in `x`'s own argument position, as the per-edge rule did. A numeric swap such as `(f y (- x 1))` is rejected even under `(<= x 0)`, because the checker does not tie a base-case test to the call it guards. Structural descent (`cdr`, `car`, a list element) is well-founded and may cross positions.
 - **Bounded measure is single-function only**: an argument rising toward an upper bound is accepted in direct recursion and in a named `let`, not across a mutual-recursion SCC. The bound must be one that cannot grow. It may use only literals, size functions such as `length`, `vector-length` and arithmetic, no name that a `set!` assigns, and no name the function body binds itself. Every formal it mentions must be passed back unchanged in its own position. So `(f (+ i 1) v)` under `(>= i (vector-length v))` is accepted, but `(f (+ i 1) (cons 1 l))` under `(>= i (length l))` is rejected. `when` never supplies an upper-bound base case, because it runs its body when the test holds. Its test can still guard the call, as the next rule says.
 - **Numeric descent and ascent count only where their test guards the call**: in direct, mutual and anonymous-lambda recursion, `(- n 1)` is a decrease only when the call sits under a test on `n` that stops it, such as the false branch of `(<= n 0)` or inside `(when (> n 0) ...)`. `(= n 0)` and `(zero? n)` do not stop it, because a negative `n` steps past 0 forever, so `(define (f n) (if (= n 0) 0 (f (- n 1))))` is rejected and the violation names `(<= n 0)` as the fix (HC-6). `(+ i 1)` needs the false branch of an upper-bound test on `i`, or the true branch of its opposite, as in `(when (< i n) ...)`. A test in an earlier statement, a test in another branch, or a test on a different formal does not count. A named `let` is checked by the same rules as a directly recursive definition, with its loop variables as the formals. A `do` loop applies them to its steps.
-- **An equality stop on ascent is assumed to be reached**: `(= i 10)` with `(+ i 1)` is accepted, yet it loops from a start above 10. Descent no longer has this gap, since `(= n 0)` and `(zero? n)` are not lower stops (HC-6). Excluding the ascent case needs the value-range analysis above.
+- **One mark per variable**: a variable or a procedure's result is a possible float everywhere once any call makes it one. So `(sq 1.5)` anywhere in a program makes a countdown from `(sq 3)` rejected. Vectors share one mark, because the exactness pass does not track which vector `vector-set!` writes: storing a possible float in any vector makes every list or vector element a possible float.
+- **An equality stop on ascent is assumed to be reached**: with exact numbers, `(= i 10)` with `(+ i 1)` is accepted, yet it loops when `i` starts above 10 or never lands on it, as with a start of 1/2 or a step of 3. Descent no longer has this gap, since `(= n 0)` and `(zero? n)` are not lower stops (HC-6). Excluding the ascent case needs the value-range analysis above.
 - **A closure's recursive call proves no descent**: inside a lambda that may run in a later activation, `(f (cdr x))` is measured against the `x` that built the closure, so its arguments count for nothing. Three kinds of lambda are exempt: one applied on the spot, one passed straight to a built-in HOF, and one bound by `let` or `let*` whose name is only ever called in place, as in `(let ((g (lambda () (f (cdr x))))) (g))`. A let-bound closure used any other way, such as passed as an argument or called from inside another lambda, is rejected.
 - **A named `let` called other than by its name fails closed**: Phase 4 sees a loop's recursion only as calls by its name, so passing the loop to an alias, a HOF or `apply` reports `named-let-alias` unless the loop calls no lambda.
 - **A top-level name defined twice is rejected**: a second top-level `define` rebinds the same variable, so earlier bodies call the later value. The analysis keys definitions by name and would judge only one of them, so it reports `duplicate-definition` instead.
@@ -166,6 +176,7 @@ harness-checker/
 │       ├── schema-registry.ss          # Tool schema registry
 │       ├── termination.ss              # Pass 3: Termination analysis (6 phases)
 │       ├── cfa.ss                      # 0CFA control-flow analysis for termination
+│       ├── exactness.ss                # Which numbers may be floats
 │       ├── sct.ss                      # Size-change termination graphs and closure
 │       └── type-env-builder.ss         # Type environment builder for termination
 ├── data/
@@ -176,6 +187,7 @@ harness-checker/
 │   ├── test-type-checker.ss            # Type inference tests
 │   ├── test-json-schema.ss             # JSON Schema parser tests
 │   ├── test-termination.ss             # Termination analysis tests
+│   ├── test-exactness.ss               # Exact-number tests for termination
 │   ├── test-cfa.ss                     # 0CFA call-site table tests
 │   ├── test-sct.ss                     # Size-change graph tests
 │   ├── test-type-env-builder.ss        # Type environment builder tests
@@ -205,6 +217,9 @@ scheme --libdirs ../src:<path-to-packrat-extended> --program test-termination.ss
 
 # Type environment builder tests
 scheme --libdirs ../src:<path-to-packrat-extended> --program test-type-env-builder.ss
+
+# Exact numbers in termination analysis
+scheme --libdirs ../src:<path-to-packrat-extended> --program test-exactness.ss
 
 # 0CFA and size-change termination tests
 scheme --libdirs ../src:<path-to-packrat-extended> --program test-cfa.ss

@@ -49,9 +49,29 @@
           (display " violation(s), got ") (display actual) (newline)))))
 
 ;; Helper: parse source and run termination check
+(define (check-source-alone source)
+  (check-termination (read-all-expressions source) '()))
+
+;; The same, with every top-level procedure also called on exact numbers.
+;; A procedure that nothing calls may be handed a float (HC-109), and that
+;; would reject a numeric loop before the rule under test is reached.
 (define (check-source-termination source)
   (let ((exprs (read-all-expressions source)))
-    (check-termination exprs '())))
+    (check-termination (append exprs (exact-calls exprs)) '())))
+
+(define (exact-calls exprs)
+  (define (call name formals)
+    (let loop ((fs formals) (args '()))
+      (if (pair? fs) (loop (cdr fs) (cons 0 args)) (list (cons name args)))))
+  (apply append
+    (map (lambda (e)
+           (cond
+             ((not (and (list? e) (> (length e) 2) (eq? (car e) 'define))) '())
+             ((pair? (cadr e)) (call (caadr e) (cdadr e)))
+             ((and (list? (caddr e)) (pair? (caddr e)) (eq? (car (caddr e)) 'lambda))
+              (call (cadr e) (cadr (caddr e))))
+             (else '())))
+         exprs)))
 
 ;; Helper: parse source and build call graph
 (define (source->call-graph source)

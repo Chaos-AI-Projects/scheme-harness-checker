@@ -135,6 +135,13 @@ for f in define-syntax syntax-rules; do
   check "keyword rebound inside $f is rejected, not a crash" "$([ $rc = 1 ]; echo $?)"
 done
 
+# HC-109: (- 1e300 1) is 1e300, so a float countdown never ends.
+run tests/cli/float-countdown.ss
+check "a float countdown is rejected" "$([ $rc = 1 ]; echo $?)"
+check "a float countdown says why" "$(has 'may be a float')"
+run tests/cli/exact-countdown.ss
+check "an exact countdown is accepted" "$([ $rc = 0 ]; echo $?)"
+
 echo
 echo "Results: $pass passed, $fail failed"
 [ "$fail" = 0 ]

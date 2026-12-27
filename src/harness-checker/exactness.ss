@@ -437,40 +437,10 @@
              (max (eval-body (cddr e) env) (eval-cond (cdr spec) env2))))
           (else float)))
 
-      ;; --- lambdas the program never calls ---
-
-      ;; Labels reachable from label by one or more steps in graph.
-      (define (reach graph label)
-        (let ((seen (make-eqv-hashtable)))
-          (let visit ((label label))
-            (for-each (lambda (next)
-                        (unless (hashtable-contains? seen next)
-                          (hashtable-set! seen next #t)
-                          (visit next)))
-                      (hashtable-ref graph label '())))
-          seen))
-
-      ;; The lambdas no other part of the program calls. One in a recursive
-      ;; group counts when nothing outside the group calls the group.
-      (define (uncalled-lambdas)
-        (let ((callees (make-eqv-hashtable)) (callers (make-eqv-hashtable)))
-          (define (add! graph from to)
-            (hashtable-update! graph from (lambda (ls) (cons to ls)) '()))
-          (for-each (lambda (site)
-                      (for-each (lambda (label)
-                                  (add! callees (cfa-site-caller site) label)
-                                  (add! callers label (cfa-site-caller site)))
-                                (cfa-site-callee-labels site)))
-                    (cfa-result-sites cfa))
-          (filter (lambda (label)
-                    (let ((down (reach callees label)))
-                      (for-all (lambda (caller) (hashtable-contains? down caller))
-                               (vector->list (hashtable-keys (reach callers label))))))
-                  (map cfa-lambda-label (cfa-result-lambdas cfa)))))
-
       (for-each (lambda (l) (hashtable-set! sources (cfa-lambda-label l) l))
                 (cfa-result-lambdas cfa))
-      (for-each (lambda (label) (raise-formals! label '() float)) (uncalled-lambdas))
+      (for-each (lambda (label) (raise-formals! label '() float))
+                (cfa-uncalled-labels (cfa-result-lambdas cfa) (cfa-result-sites cfa)))
       (let loop ()
         (set! changed #f)
         (eval-body exprs '())

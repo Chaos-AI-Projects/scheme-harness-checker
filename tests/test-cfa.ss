@@ -54,6 +54,16 @@
   '((f))
   (callees-at "(define (f x) (car x))" '(car x)))
 
+(assert-equal "car takes nothing out of a procedure"
+  '((f h))
+  (callees-at "(define (g) 1) (define (h) 2) (define (f x) ((car x))) (f g) (f (list h))"
+              '((car x))))
+
+(assert-equal "car opens one list, caar two"
+  '((f) (g h))
+  (append (callees-at "(define (h) 2) (define (f) ((car (list (list h)))))" '((car (list (list h)))))
+          (callees-at "(define (h) 2) (define (g) ((caar (list (list h)))))" '((caar (list (list h)))))))
+
 (display "--- the HC-2 loops ---") (newline)
 
 (assert-equal "omega: outer site calls the first lambda"

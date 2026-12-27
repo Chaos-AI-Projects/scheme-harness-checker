@@ -700,6 +700,16 @@
           '()
           (cfa-result-sites result)))
 
+      ;; Printing a vector that holds itself never ends (HC-115).
+      (define (cyclic-vector-violations)
+        (map (lambda (site)
+               (make-termination-violation
+                 'cyclic-vector
+                 (owner (cfa-site-caller site))
+                 (cfa-site-expr site)
+                 "may store a vector inside itself, and display of such a vector never ends; store a number, a string or a new vector instead"))
+             (cfa-result-cyclic-stores result)))
+
       ;; A call from a definition into a lambda that has no owner: a
       ;; top-level case-lambda clause or named let. No edge can be drawn
       ;; to it, so unless it is a leaf it may call back into the caller
@@ -911,6 +921,7 @@
 
       (let ((violations (append (unresolved-violations)
                                 (unowned-callee-violations)
+                                (cyclic-vector-violations)
                                 (anon-cycle-violations)
                                 (named-let-alias-violations))))
         (values (if (= (hashtable-size site-synth) 0)

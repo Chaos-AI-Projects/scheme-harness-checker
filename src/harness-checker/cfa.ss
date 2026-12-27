@@ -11,15 +11,24 @@
 ;; Abstract values:
 ;;   <integer>      a lambda label (see cfa-lambda records)
 ;;   (prim . sym)   a free name used as a value: a built-in or a tool
-;;   (cell . id)    an allocation site; its contents are one merged set
+;;   (cell . id)    an allocation site; its contents are one merged set.
+;;                  Every vector has one, a literal, a tool's result and an
+;;                  argument from an unseen caller included (HC-116)
 ;;   top            a value the analysis cannot follow
 ;;
-;; Literals and the results of data built-ins are opaque data and have no
-;; representation: they are never procedures. A value reaches `top` only by
+;; Literals without a vector and the results of data built-ins are opaque
+;; data and have no representation: they are never procedures. A value reaches `top` only by
 ;; passing through an operator the analysis does not model (a tool, a record
 ;; constructor or accessor). Calling `top` marks the site unresolved, which
 ;; termination.ss reports as `unresolved-call` so the checker stays
 ;; fail-closed.
+;;
+;; The same cells answer a second question: which vector-set! may store a
+;; vector inside itself? Pairs are immutable, so only a stored value that can
+;; reach the vector it is stored in builds cyclic data, and `display` of
+;; cyclic data never ends (HC-115). The answer assumes that a tool stores
+;; none of its arguments inside another, and that a caller builds the data
+;; it passes itself.
 ;;
 ;; See plans/hc-0cfa.md in the overlord vault for the design.
 
@@ -28,6 +37,8 @@
           cfa-result?
           cfa-result-lambdas
           cfa-result-sites
+          cfa-result-cyclic-stores
+          cfa-uncalled-labels
           cfa-lambda-ref
           cfa-site-of
           cfa-lambda?
@@ -76,7 +87,8 @@
     (fields expr caller (mutable callees) (mutable unresolved?)))
 
   (define-record-type cfa-result
-    (fields lambdas sites table))
+    (fields lambdas sites table
+            cyclic-stores))   ;; sites that may store a vector in itself
 
   (define (cfa-lambda-ref result label)
     (find (lambda (l) (= (cfa-lambda-label l) label))
@@ -91,6 +103,35 @@
         ((null? cs) (list-sort < acc))
         ((memv (caar cs) acc) (loop (cdr cs) acc))
         (else (loop (cdr cs) (cons (caar cs) acc))))))
+
+  ;; Labels reachable from label by one or more steps in graph.
+  (define (reach graph label)
+    (let ((seen (make-eqv-hashtable)))
+      (let visit ((label label))
+        (for-each (lambda (next)
+                    (unless (hashtable-contains? seen next)
+                      (hashtable-set! seen next #t)
+                      (visit next)))
+                  (hashtable-ref graph label '())))
+      seen))
+
+  ;; The lambdas no other part of the program calls. One in a recursive
+  ;; group counts when nothing outside the group calls the group.
+  (define (cfa-uncalled-labels lambdas sites)
+    (let ((callees (make-eqv-hashtable)) (callers (make-eqv-hashtable)))
+      (define (add! graph from to)
+        (hashtable-update! graph from (lambda (ls) (cons to ls)) '()))
+      (for-each (lambda (site)
+                  (for-each (lambda (label)
+                              (add! callees (cfa-site-caller site) label)
+                              (add! callers label (cfa-site-caller site)))
+                            (cfa-site-callee-labels site)))
+                sites)
+      (filter (lambda (label)
+                (let ((down (reach callees label)))
+                  (for-all (lambda (caller) (hashtable-contains? down caller))
+                           (vector->list (hashtable-keys (reach callers label))))))
+              (map cfa-lambda-label lambdas))))
 
   ;; ---------------------------------------------------------------
   ;; Built-in classification
@@ -110,14 +151,21 @@
   ;; Built-ins that allocate one structure holding every argument.
   (define allocator-names '(cons list vector make-vector cons*))
 
+  ;; Built-ins that copy the elements of their argument into a new structure.
+  (define copier-names '(vector->list list->vector vector-copy))
+
+  ;; Built-ins whose result is a vector of their own.
+  (define vector-maker-names
+    '(vector make-vector list->vector vector-copy vector-map))
+
   ;; Built-ins that return part of a structure argument. The result is the
-  ;; argument's cells plus their contents; returning the cell covers `cdr`
-  ;; yielding the rest of a list.
+  ;; argument's contents, plus the argument's cells that are not vectors:
+  ;; returning the cell covers `cdr` yielding the rest of a list.
   (define reader-names
     '(car cdr caar cadr cdar cddr caaar caadr cadar caddr
       cdaar cdadr cddar cdddr list-ref list-tail vector-ref
       member memv memq assoc assv assq
-      reverse list-copy vector->list list->vector vector-copy))
+      reverse list-copy))
 
   ;; Built-ins whose result is opaque data whatever they are given, and
   ;; which never call an argument.
@@ -141,6 +189,7 @@
 
   (define (cfa-modeled-builtin? sym)
     (and (or (memq sym allocator-names)
+             (memq sym copier-names)
              (memq sym reader-names)
              (memq sym data-builtin-names)
              (memq sym control-names)
@@ -184,6 +233,9 @@
           (next-label 0)
           (binding-ids (make-eq-hashtable))
           (next-binding 0)
+          (cell-numbers (make-eq-hashtable))
+          (literals (make-eq-hashtable))
+          (vector-stores (make-eq-hashtable))  ;; site -> (targets . values)
           (site-table (make-eq-hashtable))
           (sites '())
           (changed #f))
@@ -252,6 +304,114 @@
           (set! changed #t)))
 
       (define (site-cell site) (cons 'cell (cfa-site-expr site)))
+
+      ;; A cell of its own for source, a form or literal of the program.
+      ;; Unlike a site-cell it is not shared by two forms that look alike.
+      ;; kind is 'vector, 'list for a literal list, or 'data for a value
+      ;; from outside the program, which holds more of its own kind.
+      (define (numbered-cell kind source)
+        (unless (hashtable-contains? cell-numbers source)
+          (hashtable-set! cell-numbers source (hashtable-size cell-numbers)))
+        (cons* 'cell kind (hashtable-ref cell-numbers source #f)))
+
+      (define (numbered? kind v)
+        (and (cell? v) (pair? (cdr v)) (eq? (cadr v) kind) (integer? (cddr v))))
+      (define (vector-cell? v) (numbered? 'vector v))
+      (define (data-cell? v) (numbered? 'data v))
+
+      (define (data-cell source)
+        (let ((cell (numbered-cell 'data source)))
+          (store-add! (contents-key cell) (list cell))
+          cell))
+
+      ;; The cell of the structure that built-in name allocates at site.
+      (define (allocate! name site vals)
+        (let ((cell (if (memq name vector-maker-names)
+                        (numbered-cell 'vector (cfa-site-expr site))
+                        (site-cell site))))
+          (store-add! (contents-key cell) vals)
+          (list cell)))
+
+      ;; Can v be a vector at run time? Every cell but a list's can.
+      (define (may-be-vector? v)
+        (or (eq? v 'top) (vector-cell? v) (data-cell? v)))
+
+      ;; What can be taken out of a pair or list in vals. A list cell stands
+      ;; for its own tails as well, and a quasiquote's for every list
+      ;; written in it. A vector cell stands for the one vector, no list.
+      (define (list-elements vals)
+        (let ((lists (filter (lambda (v) (and (or (cell? v) (eq? v 'top))
+                                              (not (vector-cell? v))))
+                             vals)))
+          (set-union lists (contents lists))))
+
+      ;; What can be taken out of a vector in vals.
+      (define (vector-elements vals) (contents (filter may-be-vector? vals)))
+
+      (define (elements vals) (set-union (list-elements vals) (vector-elements vals)))
+
+      ;; The value of reader name: one step per letter of caar or caddr.
+      (define (read-list name vals)
+        (let loop ((steps (if (memq name '(caar cadr cdar cddr caaar caadr cadar caddr
+                                           cdaar cdadr cddar cdddr))
+                              (- (string-length (symbol->string name)) 2)
+                              1))
+                   (vals vals))
+          (if (= steps 0) vals (loop (- steps 1) (list-elements vals)))))
+
+      ;; The value of a literal: '() when it holds no vector.
+      (define (literal-value d)
+        (cond
+          ((not (or (pair? d) (vector? d))) '())
+          ((hashtable-ref literals d #f))
+          (else
+           (let* ((parts (if (vector? d)
+                             (vector->list d)
+                             (let spine ((d d))
+                               (cond ((pair? d) (cons (car d) (spine (cdr d))))
+                                     ((null? d) '())
+                                     (else (list d))))))
+                  (held (set-union* (map literal-value parts)))
+                  (value (if (and (pair? d) (null? held))
+                             '()
+                             (let ((cell (numbered-cell (if (pair? d) 'list 'vector) d)))
+                               (store-add! (contents-key cell) held)
+                               (list cell)))))
+             (hashtable-set! literals d value)
+             value))))
+
+      ;; Every value that vals can reach, vals included.
+      (define (reachable vals)
+        (let loop ((todo vals) (seen '()))
+          (cond
+            ((null? todo) seen)
+            ((member (car todo) seen) (loop (cdr todo) seen))
+            (else (loop (append (contents (list (car todo))) (cdr todo))
+                        (cons (car todo) seen))))))
+
+      ;; --- vectors that may hold themselves ---
+      (define (vector-store! site written vals)
+        (define targets (filter may-be-vector? written))
+        (let ((old (hashtable-ref vector-stores site '(() . ()))))
+          (hashtable-set! vector-stores site
+                          (cons (set-union (car old) targets)
+                                (set-union (cdr old) vals))))
+        (for-each (lambda (c)
+                    (when (cell? c) (store-add! (contents-key c) vals)))
+                  targets))
+
+      ;; top may be any vector.
+      (define (cyclic-store? site)
+        (let* ((entry (hashtable-ref vector-stores site #f))
+               (vectors (lambda (vals) (filter may-be-vector? vals))))
+          (and entry
+               (let ((targets (car entry))
+                     (held (vectors (reachable (cdr entry)))))
+                 (and (pair? targets) (pair? held)
+                      (or (memq 'top targets)
+                          (memq 'top held)
+                          (exists (lambda (t) (member t held)) targets))
+                      #t)))))
 
       ;; --- environments: alist of (symbol . key) ---
       (define (lookup env sym)
@@ -349,7 +509,11 @@
                  (store-add! (contents-key v) '(top))
                  (loop (append (store-ref (contents-key v)) (cdr todo))
                        (cons v seen)))
-                (else (loop (cdr todo) (cons v seen))))))))
+                (else
+                 ;; Whoever holds vector-set! may store anything anywhere.
+                 (when (and (prim? v) (memq (cdr v) '(vector-set! vector-fill!)))
+                   (vector-store! site '(top) '(top)))
+                 (loop (cdr todo) (cons v seen))))))))
 
       ;; --- built-ins ---
 
@@ -400,13 +564,12 @@
       (define (apply-positional-builtin! name args spread site)
         (let ((all (set-union (set-union* args) (or spread '()))))
           (cond
-            ((memq name allocator-names)
-             (let ((cell (site-cell site)))
-               (store-add! (contents-key cell) all)
-               (list cell)))
-            ((memq name reader-names)
-             (set-union (filter (lambda (v) (or (cell? v) (eq? v 'top))) all)
-                        (contents all)))
+            ((memq name allocator-names) (allocate! name site all))
+            ((memq name '(vector-ref vector->list vector-copy))
+             (let ((held (vector-elements all)))
+               (if (eq? name 'vector-ref) held (allocate! name site held))))
+            ((memq name reader-names) (read-list name all))
+            ((memq name copier-names) (allocate! name site (list-elements all)))
             ;; Any argument, spread ones included, can end up as the
             ;; result's tail, which may be improper. The result gets its
             ;; own cell holding every argument and every element, so a
@@ -419,17 +582,11 @@
             ((eq? name 'values) all)
             ((eq? name 'vector-set!)
              (when (= (length args) 3)
-               (for-each (lambda (c)
-                           (when (cell? c)
-                             (store-add! (contents-key c) (caddr args))))
-                         (car args)))
+               (vector-store! site (car args) (caddr args)))
              '())
             ((eq? name 'vector-fill!)
              (when (= (length args) 2)
-               (for-each (lambda (c)
-                           (when (cell? c)
-                             (store-add! (contents-key c) (cadr args))))
-                         (car args)))
+               (vector-store! site (car args) (cadr args)))
              '())
             ((eq? name 'apply)
              (if (null? args)
@@ -442,7 +599,7 @@
                         (lst (if (null? more)
                                  '()
                                  (list-ref more (- (length more) 1))))
-                        (sp (set-union (contents lst) (or spread '()))))
+                        (sp (set-union (list-elements lst) (or spread '()))))
                    ;; The site's own arguments are apply's only when
                    ;; the site is a positional call headed by apply.
                    ;; An empty spread set is still a spread (round 11, C1).
@@ -471,8 +628,12 @@
                   (if (> (length args) pos)
                       (let* ((cb (list-ref args pos))
                              (others (remove-index args pos))
-                             (elems (set-union (set-union* others)
-                                               (contents (set-union* others))))
+                             ;; A fold passes its initial value on whole.
+                             (elems (set-union
+                                     (if (memq name '(fold-left fold-right))
+                                         (set-union* others)
+                                         '())
+                                     (elements (set-union* others))))
                              (acc-key (cons 'hof-acc (cfa-site-expr site)))
                              (sp (set-union* (list elems (store-ref acc-key)
                                                    (or spread '()))))
@@ -484,18 +645,18 @@
                                                          name)))))
                         (store-add! acc-key r)
                         (if (memq name '(map vector-map))
-                            (let ((cell (site-cell site)))
-                              (store-add! (contents-key cell) r)
-                              (list cell))
+                            (allocate! name site r)
                             (set-union r elems)))
                       '())))
             (else
              ;; Unmodeled operator: a tool, a record constructor or
-             ;; accessor. Anything handed to it escapes; it returns `top`
-             ;; if it was handed anything that is not opaque data.
-             (if (null? all)
-                 '()
-                 (begin (escape! all site) '(top)))))))
+             ;; accessor. It returns new data, or data it was handed. Once
+             ;; it is handed a procedure or `top`, inside a structure
+             ;; included, everything escapes and it may return anything.
+             (let ((held (reachable all)))
+               (if (for-all cell? held)
+                   (cons (data-cell (cfa-site-expr site)) held)
+                   (begin (escape! all site) '(top))))))))
 
       (define (list-head* l n)
         (if (= n 0) '() (cons (car l) (list-head* (cdr l) (- n 1)))))
@@ -554,7 +715,7 @@
       (define (eval-expr e env ctx)
         (cond
           ((symbol? e) (lookup env e))
-          ((not (pair? e)) '())
+          ((not (pair? e)) (literal-value e))
           ((and (symbol? (car e))
                 (memq (car e) special-forms)
                 (not (bound? env (car e))))
@@ -572,7 +733,7 @@
 
       (define (eval-quasi q env ctx depth cell)
         (cond
-          ((not (pair? q)) '())
+          ((not (pair? q)) (store-add! (contents-key cell) (literal-value q)))
           ((and (eq? (car q) 'unquote) (pair? (cdr q)))
            (if (= depth 0)
                (store-add! (contents-key cell) (eval-expr (cadr q) env ctx))
@@ -591,7 +752,7 @@
 
       (define (eval-special e env ctx)
         (case (car e)
-          ((quote define-record-type) '())
+          ((quote) (if (pair? (cdr e)) (literal-value (cadr e)) '()))
           ((quasiquote)
            (let ((cell (cons 'cell e)))
              (when (pair? (cdr e)) (eval-quasi (cadr e) env ctx 0 cell))
@@ -746,9 +907,15 @@
               (eval-body (cddr e) env2 ctx))
             '()))
 
+      ;; The list a binding clause's rest name holds.
+      (define (rest-list clause vals)
+        (let ((cell (numbered-cell 'list clause)))
+          (store-add! (contents-key cell) vals)
+          (list cell)))
+
       ;; Multiple values are merged: `values` returns the union of its
       ;; arguments, so every variable a binding introduces gets the whole
-      ;; init set.
+      ;; init set, a rest name inside a list.
       (define (eval-let-values e env ctx)
         (if (pair? (cdr e))
             (let ((env2
@@ -762,7 +929,7 @@
                               (fold-left
                                (lambda (env3 sym)
                                  (let ((k (list 'lv b sym)))
-                                   (store-add! k v)
+                                   (store-add! k (if (eq? sym rest) (rest-list b v) v))
                                    (cons (cons sym k) env3)))
                                env2
                                (if rest (cons rest req) req))))
@@ -793,14 +960,26 @@
             '()))
 
       ;; --- fixpoint ---
-      (let loop ()
+      (define (solve!)
         (set! changed #f)
         (eval-body exprs '() #f)
-        (when changed (loop)))
+        (when changed (solve!)))
+
+      ;; A lambda the program never calls is one its harness may call. All
+      ;; its arguments share one cell, because any two may be one object.
+      (define (seed-uncalled!)
+        (let ((data (list (data-cell exprs))))
+          (for-each (lambda (label) (flow-into! label '() data))
+                    (cfa-uncalled-labels lambdas sites))))
+
+      (solve!)
+      (seed-uncalled!)
+      (solve!)
 
       (make-cfa-result
        (list-sort (lambda (a b) (< (cfa-lambda-label a) (cfa-lambda-label b)))
                   lambdas)
        (reverse sites)
-       site-table)))
+       site-table
+       (filter cyclic-store? (reverse sites)))))
 )

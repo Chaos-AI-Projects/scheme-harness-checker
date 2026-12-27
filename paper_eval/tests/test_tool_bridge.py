@@ -73,6 +73,14 @@ class FakeSuite:
 SPECS = tool_bridge.tool_specs(fake_runtime())
 
 
+def _share_spec(param, schema, definition, required):
+    """One tool, share, whose one parameter's schema may refer to Permission."""
+    params = {"type": "object", "$defs": {"Permission": definition},
+              "properties": {param: schema}, "required": [param] if required else []}
+    return tool_bridge.tool_specs(SimpleNamespace(functions={
+        "share": SimpleNamespace(description="Share.", parameters=_Params(params))}))[0]
+
+
 class TestSpecs(unittest.TestCase):
     def test_specs_come_from_each_function_schema(self):
         self.assertEqual([s["name"] for s in SPECS], ["add", "greet"])
@@ -97,6 +105,46 @@ class TestSpecs(unittest.TestCase):
         self.assertEqual(st({"enum": ["a", "b"], "type": "string"}), "String")
         self.assertEqual(st({"anyOf": [{"type": "integer"}, {"type": "string"}]}),
                          "(U Number String)")
+
+    def test_schema_types_follow_a_reference(self):
+        defs = {"Permission": {"enum": ["r", "rw"], "type": "string"},
+                "Tags": {"type": "array", "items": {"$ref": "#/$defs/Permission"}},
+                "Alias": {"$ref": "#/$defs/Permission"}}
+        def st(name):
+            return tool_bridge.schema_type({"$ref": "#/$defs/" + name}, defs)
+        self.assertEqual(st("Permission"), "String")
+        self.assertEqual(st("Tags"), "(List String)")
+        self.assertEqual(st("Alias"), "String")
+        self.assertEqual(tool_bridge.schema_type(
+            {"anyOf": [{"$ref": "#/$defs/Permission"}, {"type": "null"}]}, defs),
+            "(U String Null)")
+
+    def test_a_reference_with_no_finite_type_is_any(self):
+        defs = {"Tree": {"type": "array", "items": {"$ref": "#/$defs/Tree"}},
+                "Loop": {"$ref": "#/$defs/Loop"}}
+        st = tool_bridge.schema_type
+        self.assertEqual(st({"$ref": "#/$defs/Tree"}, defs), "(List Any)")
+        self.assertEqual(st({"$ref": "#/$defs/Loop"}, defs), "Any")
+        self.assertEqual(st({"$ref": "#/$defs/Missing"}, defs), "Any")
+        self.assertEqual(st({"$ref": "other.json#/$defs/Tree"}, defs), "Any")
+
+    def test_the_gate_checks_an_argument_typed_by_reference(self):
+        specs = [_share_spec("permission", {"$ref": "#/$defs/Permission"},
+                             {"enum": ["r", "rw"], "type": "string"}, required=True)]
+        self.assertEqual(tool_bridge.signature(specs[0]), "(share . (-> String Any))")
+        self.assertTrue(tool_bridge.check_with_tools('(share "r")', specs)["accepted"])
+        for wrong in ("0", "'()"):
+            check = tool_bridge.check_with_tools(f"(share {wrong})", specs)
+            self.assertEqual(check["status"], "rejected", wrong)
+            self.assertIn("TYPE ERRORS:", check["violations"])
+
+    def test_an_optional_array_by_reference_keeps_an_empty_list(self):
+        specs = [_share_spec("tags", {"$ref": "#/$defs/Permission"},
+                             {"type": "array", "items": {"type": "string"}}, required=False)]
+        seen = []
+        tool_bridge.dispatch({"tool": "share", "args": {"tags": []}}, specs,
+                             lambda name, args: seen.append(args))
+        self.assertEqual(seen, [{"tags": []}])
 
     def test_signatures_keep_the_base_list_byte_for_byte(self):
         with open(tool_bridge.tier_a.SIGNATURES) as f:

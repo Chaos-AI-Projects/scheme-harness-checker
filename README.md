@@ -57,12 +57,13 @@ Recursion is judged by size-change termination (`sct.ss`; Lee, Jones and Ben-Amr
 - `(define (tree-sum t) (if (pair? t) (apply + (my-map tree-sum t)) t))`
 - `(define (f x y) (if (null? x) 0 (f y (cdr x))))`
 
-Three violation kinds come from this:
+These violation kinds come from this:
 
 - `unresolved-call` — the operator may be a value 0CFA cannot follow, such as a tool result or a record field
 - `no-decreasing-arg` on an anonymous lambda — a cycle made only of anonymous lambdas nested in one definition, with a call that decreases none of the calling lambda's formals
 - `no-base-case` on an anonymous lambda — such a cycle whose calls all decrease, but which passes through no member with a branch, guarded by a test on its formals, that makes none of the cycle's calls
 - `size-change-limit` — the closure exceeded 1,000 graphs for one SCC
+- `cyclic-vector` — a `vector-set!` or `vector-fill!` may store a vector inside itself. `display` of such a vector never ends, and neither does `(format "~a" v)` (HC-115). Pairs are immutable here, so no other call can build cyclic data. The value may arrive through a list, a second vector, a variable or a call. A number, a string, a new vector, or an element of the same vector may be stored
 
 A recursion group needs a base case on every cycle, not just somewhere in the group. The members without a base case of their own must form no cycle, for named groups and anonymous ones alike, so a callee's `(null? l)` does not cover its caller's numeric self-loop.
 
@@ -88,6 +89,8 @@ Uses a **can-prove model**: functions must be positively proven terminating rath
 
   kCFA is still not implemented, because no program in the test suite is rejected this way. That measurement covers the hand-written programs in `tests/` only, because no corpus of real LLM-generated programs is kept.
 - **Vector and string HOFs carry no decrease**: a callback of `vector-map`, `vector-for-each` or `string-for-each` is not treated as receiving smaller values, because `vector-set!` can make a vector contain itself. Recursion through them is rejected.
+- **One cell per place that makes a vector**: 0CFA gives all vectors made at one place in the source one set of contents. So `(define (mk) (make-vector 3 0))` with `(define g (mk))` and `(vector-set! g 0 (mk))` is rejected as `cyclic-vector`, although the two vectors differ. Making each one with its own `make-vector` is accepted. A fold merges its accumulator with the list it walks, so storing a list element into a vector accumulator is rejected too. So is any store by a `vector-set!` or `vector-fill!` that `apply` or a built-in such as `for-each` calls, because all its arguments share one set.
+- **Unseen callers may pass one vector twice**: in a procedure the program never calls, any argument may be part of any other, so `(define (put! v x) (vector-set! v 0 x))` is rejected on its own and accepted with a call such as `(put! (vector 0) 1)`. Swapping two elements of such an argument is rejected for the same reason. The rule assumes that the caller builds the data it passes, and that a tool stores none of its arguments inside another.
 - **`car` is "smaller" for size-change termination only**: size-change graphs count `(car x)` as strictly smaller than `x`, since pairs are immutable here. Named let shares that check. The do-loop phase keeps the older, narrower notion.
 - **Numeric descent is trusted only in place**: `(- x 1)` counts as smaller than `x` only when passed back in `x`'s own argument position, as the per-edge rule did. A numeric swap such as `(f y (- x 1))` is rejected even under `(<= x 0)`, because the checker does not tie a base-case test to the call it guards. Structural descent (`cdr`, `car`, a list element) is well-founded and may cross positions.
 - **Bounded measure is single-function only**: an argument rising toward an upper bound is accepted in direct recursion and in a named `let`, not across a mutual-recursion SCC. The bound must be one that cannot grow. It may use only literals, size functions such as `length`, `vector-length` and arithmetic, no name that a `set!` assigns, and no name the function body binds itself. Every formal it mentions must be passed back unchanged in its own position. So `(f (+ i 1) v)` under `(>= i (vector-length v))` is accepted, but `(f (+ i 1) (cons 1 l))` under `(>= i (length l))` is rejected. `when` never supplies an upper-bound base case, because it runs its body when the test holds. Its test can still guard the call, as the next rule says.
@@ -189,6 +192,7 @@ harness-checker/
 │   ├── test-termination.ss             # Termination analysis tests
 │   ├── test-exactness.ss               # Exact-number tests for termination
 │   ├── test-cfa.ss                     # 0CFA call-site table tests
+│   ├── test-cyclic-vector.ss           # Self-containing vector tests
 │   ├── test-sct.ss                     # Size-change graph tests
 │   ├── test-type-env-builder.ss        # Type environment builder tests
 │   ├── test-cli.sh                     # CLI flag tests (fixtures in cli/)
@@ -223,6 +227,7 @@ scheme --libdirs ../src:<path-to-packrat-extended> --program test-exactness.ss
 
 # 0CFA and size-change termination tests
 scheme --libdirs ../src:<path-to-packrat-extended> --program test-cfa.ss
+scheme --libdirs ../src:<path-to-packrat-extended> --program test-cyclic-vector.ss
 scheme --libdirs ../src:<path-to-packrat-extended> --program test-sct.ss
 
 # CLI flag tests, run from the project root

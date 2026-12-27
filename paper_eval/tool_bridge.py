@@ -60,14 +60,29 @@ _BASE = {"string": "String", "integer": "Number", "number": "Number",
          "boolean": "Bool", "null": "Null"}
 
 
-def schema_type(schema: dict) -> str:
+def _resolve(schema: dict, defs: dict) -> tuple[dict, dict]:
+    """Follow schema's $ref into defs, the tool schema's $defs.
+
+    Returns the target, and defs without the names followed, so that a schema
+    that refers to itself ends. A $ref to anything else gives {}.
+    """
+    while "$ref" in schema:
+        prefix, _, name = schema["$ref"].rpartition("/")
+        if prefix != "#/$defs" or name not in defs:
+            return {}, defs
+        schema, defs = defs[name], {k: v for k, v in defs.items() if k != name}
+    return schema, defs
+
+
+def schema_type(schema: dict, defs: dict | None = None) -> str:
     """The checker type for one JSON Schema; anything it cannot name is Any."""
+    schema, defs = _resolve(schema, defs or {})
     alts = schema.get("anyOf") or schema.get("oneOf")
     if alts:
-        return "(U " + " ".join(schema_type(a) for a in alts) + ")"
+        return "(U " + " ".join(schema_type(a, defs) for a in alts) + ")"
     kind = schema.get("type")
     if kind == "array":
-        return "(List " + schema_type(schema.get("items", {})) + ")"
+        return "(List " + schema_type(schema.get("items", {}), defs) + ")"
     return _BASE.get(kind, "Any")
 
 
@@ -75,7 +90,7 @@ def signature(spec: dict) -> str:
     props = spec["schema"].get("properties", {})
     types = []
     for p in spec["params"]:
-        t = schema_type(props[p])
+        t = schema_type(props[p], spec["schema"].get("$defs"))
         if p not in spec["required"] and not t.startswith("(U "):
             t = f"(U {t} Null)"
         types.append(t)
@@ -120,10 +135,10 @@ def dispatch(request: dict, specs: list[dict], call_tool) -> dict:
     if spec is None:
         return {"error": f"unknown tool {request.get('tool')!r}"}
     args = dict(request.get("args") or {})
-    props = spec["schema"].get("properties", {})
+    props, defs = spec["schema"].get("properties", {}), spec["schema"].get("$defs", {})
     for p in list(args):
         if (p not in spec["required"] and args[p] == []
-                and props.get(p, {}).get("type") != "array"):
+                and _resolve(props.get(p, {}), defs)[0].get("type") != "array"):
             del args[p]
     try:
         result = call_tool(spec["name"], args)

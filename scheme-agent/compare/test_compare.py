@@ -112,7 +112,14 @@ class PackratDirTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertRegex(r.stdout, r"util +PASS \(7 tests\)")
         self.assertRegex(r.stdout, r"fts +FAIL\n    Error: boom\n")
-        self.assertIn("20 passed, 1 failed, 4 skipped", r.stdout)
+        with open(script) as f:
+            source = f.read()
+
+        def listed(array):
+            body = re.search(r"^%s=\(\n(.*?)^\)" % array, source, re.M | re.S).group(1)
+            return len(re.findall(r'^\s*"[^"]+"', body, re.M))
+        self.assertIn("Summary: %d passed, 1 failed, %d skipped"
+                      % (listed("UNIT_TESTS") - 1, listed("INTEGRATION_TESTS")), r.stdout)
 
     def test_default_libdirs(self):
         packrat = compare.packrat_dir(compare.CHECKER_ROOT, os.environ)

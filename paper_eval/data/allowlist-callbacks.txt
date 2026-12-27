@@ -1,0 +1,12 @@
+; Added on top of allowlist-pure.txt in recount-tables.md: the R6RS list, vector
+; and sorting procedures that take a callback. The termination pass follows a
+; callback back into the program.
+
+; (rnrs base)
+string-for-each vector-for-each vector-map
+
+; (rnrs lists)
+assp exists find for-all memp partition remp
+
+; (rnrs sorting)
+list-sort vector-sort vector-sort!

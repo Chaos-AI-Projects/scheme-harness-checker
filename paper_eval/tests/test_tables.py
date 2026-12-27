@@ -53,8 +53,8 @@ class TestMutationTable(unittest.TestCase):
 
     def test_one_row_per_model_then_a_total(self):
         lines = tables.mutation_table(self.ROWS).splitlines()
-        self.assertEqual(lines[0], "| model | whitelist | termination"
-                                   " | parameters (builtin types)"
+        self.assertEqual(lines[0], "| model | allowlist | termination"
+                                   " | type (builtin arguments)"
                                    " | true reject | missed by own pass"
                                    " | false accepts | other |")
         self.assertEqual(lines[2], "| m1 | 1/2 (50.0%) | 1/2 (50.0%) | 0/0 (--)"
@@ -244,7 +244,7 @@ class TestTierB(unittest.TestCase):
     def test_false_rejects_by_the_rejected_programs_kinds_gated_arms_only(self):
         lines = tables.tier_b_reject_table(self.ROWS).splitlines()
         self.assertEqual(lines[0], "| model | arm | tasks ended by rejection | false rejects"
-                                   " | whitelist | type | termination | syntax | other"
+                                   " | allowlist | type | termination | syntax | other"
                                    " | checker errors | checks | median checker s |")
         self.assertEqual(lines[2], "| m0 | gated r3 | 0/0 (--) | 0/0 (--) | 0 | 0 | 0 | 0 | 0"
                                    " | 0 | 0 | -- |")
@@ -357,6 +357,14 @@ class TestTierB(unittest.TestCase):
         self.assertEqual(lines[4], "| m1 | gated r0 | 2 | 2.00 | 2.00x | 0.00 | 0.75 |")
         self.assertEqual(lines[5], "| m1 | gated r3 | 2 | 3.00 | 3.00x | 1.00 | 3.25 |")
         self.assertEqual(len(lines), 6)
+
+    def test_main_names_the_type_column_in_its_note(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "t.md")
+            tables.main(["--results", d, "--out", out])
+            with open(out) as f:
+                text = f.read()
+        self.assertIn("The type column seeds wrong-type arguments to builtin procedures", text)
 
     def test_main_tier_b_writes_the_gap_and_cost_tables(self):
         with tempfile.TemporaryDirectory() as d:

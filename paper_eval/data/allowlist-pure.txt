@@ -1,0 +1,16 @@
+; Procedures the re-gate of recount-tables.md adds to data/minimal-safe.txt.
+; Every procedure of these R6RS libraries that is not already listed, takes no
+; procedure argument, does no I/O and changes no data. call/cc is left out.
+; error and assertion-violation raise, which ends the program.
+
+; (rnrs base)
+acos angle asin assertion-violation atan boolean=? caaaar caaadr caadar caaddr cadaar cadadr caddar cadddr cdaaar cdaadr cdadar cdaddr cddaar cddadr cdddar cddddr complex? cos denominator div div-and-mod div0 div0-and-mod0 error exact exact-integer-sqrt exp finite? gcd imag-part inexact infinite? integer-valued? lcm list-ref list-tail log magnitude make-polar make-rectangular make-string mod mod0 nan? numerator rational-valued? rational? rationalize real-part real-valued? sin string symbol=? tan
+
+; (rnrs unicode)
+char-ci<=? char-ci<? char-ci=? char-ci>=? char-ci>? char-foldcase char-general-category char-lower-case? char-title-case? char-titlecase char-upper-case? string-ci<=? string-ci<? string-ci=? string-ci>=? string-ci>? string-foldcase string-normalize-nfc string-normalize-nfd string-normalize-nfkc string-normalize-nfkd string-titlecase
+
+; (rnrs lists)
+cons* remq remv remove
+
+; (rnrs arithmetic bitwise)
+bitwise-and bitwise-arithmetic-shift bitwise-arithmetic-shift-left bitwise-arithmetic-shift-right bitwise-bit-count bitwise-bit-field bitwise-bit-set? bitwise-copy-bit bitwise-copy-bit-field bitwise-first-bit-set bitwise-if bitwise-ior bitwise-length bitwise-not bitwise-reverse-bit-field bitwise-rotate-bit-field bitwise-xor

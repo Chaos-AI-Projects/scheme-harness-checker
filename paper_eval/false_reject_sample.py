@@ -73,8 +73,9 @@ def wilson(k: int, n: int) -> tuple[float, float]:
 
 def tally_table(rows: list[dict]) -> str:
     buckets: dict[str, list[dict]] = {}
+    # The labels file keeps the pass name its labeller was shown.
     for row in rows:
-        buckets.setdefault(row["kinds"], []).append(row)
+        buckets.setdefault(row["kinds"].replace("whitelist", "allowlist"), []).append(row)
     lines = [_row(["violation kinds", "sampled", *LABELS]), _row(["---"] * 5)]
     for bucket in sorted(buckets, key=lambda k: (-len(buckets[k]), k)):
         lines.append(_row([bucket, len(buckets[bucket]), *counts(buckets[bucket]).values()]))

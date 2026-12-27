@@ -42,9 +42,9 @@ def _sum(counts: list[dict]) -> dict:
 
 
 # The parameters operator mutates builtin calls; see unsafe.mutate_parameters.
-LABELS = {"parameters": "parameters (builtin types)"}
+LABELS = {"whitelist": "allowlist", "parameters": "type (builtin arguments)"}
 
-PARAMETERS_NOTE = ("The parameters column seeds wrong-type arguments to builtin procedures,"
+PARAMETERS_NOTE = ("The type column seeds wrong-type arguments to builtin procedures,"
                    " typed by data/type-signatures.scm, not JSON-Schema tool arguments:"
                    " HumanEval programs call no tools, so tool-schema seeds wait for"
                    " Tier B (HC-54).")
@@ -211,7 +211,8 @@ def tier_b_ran_table(rows: list[dict], stand_ins: dict) -> str:
 def tier_b_reject_table(rows: list[dict]) -> str:
     """One line per model and gated arm: tasks the gate ended, then every checked
     program, rejected ones bucketed by the kinds in their report, and checker latency."""
-    lines = [_row(["model", "arm", "tasks ended by rejection", "false rejects", *KINDS,
+    lines = [_row(["model", "arm", "tasks ended by rejection", "false rejects",
+                   *(LABELS.get(k, k) for k in KINDS),
                    "checker errors", "checks", "median checker s"]),
              _row(["---"] * 12)]
     for model, arm in _cells([r for r in rows if r["gated"]]):

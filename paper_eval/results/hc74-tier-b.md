@@ -122,7 +122,7 @@ Means over each arm's scored tasks; a model error is left out. A model call is o
 
 ## Tier B false rejects
 
-| model | arm | tasks ended by rejection | false rejects | whitelist | type | termination | syntax | other | checker errors | checks | median checker s |
+| model | arm | tasks ended by rejection | false rejects | allowlist | type | termination | syntax | other | checker errors | checks | median checker s |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | anthropic_claude-opus-5.5 | gated r0 | 46/97 (47.4%) | 46/229 (20.1%) | 5 | 42 | 2 | 1 | 0 | 0 | 229 | 0.37 |
 | anthropic_claude-opus-5.5 | gated r3 | 1/97 (1.0%) | 57/362 (15.7%) | 5 | 51 | 1 | 2 | 0 | 0 | 362 | 0.37 |

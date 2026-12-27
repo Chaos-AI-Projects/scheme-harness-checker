@@ -1,0 +1,7 @@
+; Added on top of allowlist-callbacks.txt in recount-tables.md: the hashtable
+; library. The termination pass does not see a procedure stored in a hashtable, so
+; a program that calls itself through one loops forever and is accepted. Do not
+; use this list as a gate until the checker follows such calls.
+
+; (rnrs hashtables)
+equal-hash hashtable-clear! hashtable-contains? hashtable-copy hashtable-delete! hashtable-entries hashtable-equivalence-function hashtable-hash-function hashtable-keys hashtable-mutable? hashtable-ref hashtable-set! hashtable-size hashtable-update! hashtable? make-eq-hashtable make-eqv-hashtable make-hashtable string-ci-hash string-hash symbol-hash

@@ -116,7 +116,7 @@ class TestPairedCI(unittest.TestCase):
 
 class TestKinds(unittest.TestCase):
     def test_each_header_maps_to_a_short_name_in_fixed_order(self):
-        self.assertEqual(t.kinds(BOTH), "whitelist + termination")
+        self.assertEqual(t.kinds(BOTH), "allowlist + termination")
         self.assertEqual(t.kinds("TYPE ERRORS:\n  - x\nCONSTRAINT ERRORS:\n  - y"),
                          "type + constraint")
 
@@ -178,8 +178,8 @@ class TestTables(unittest.TestCase):
         lines = t.bucket_table(models).splitlines()
         self.assertEqual(lines[0], "| violation kinds | anthropic-claude-opus-5.5"
                                    " | claude-opus-5-5-direct | all |")
-        self.assertIn("| whitelist | 1 | 0 | 0 |", lines)
-        self.assertIn("| whitelist + termination | 1 | 0 | 0 |", lines)
+        self.assertIn("| allowlist | 1 | 0 | 0 |", lines)
+        self.assertIn("| allowlist + termination | 1 | 0 | 0 |", lines)
 
     def test_bucket_only_a_replaced_run_hit_sorts_after_a_counted_one(self):
         models = {"anthropic-claude-opus-5.5": [task("A", attempt("rejected", True, TERM),
@@ -187,7 +187,7 @@ class TestTables(unittest.TestCase):
                   "claude-opus-5-5-direct": [task("A", attempt("rejected", True, WL),
                                                   attempt("accepted", True))]}
         lines = t.bucket_table(models).splitlines()
-        self.assertEqual(lines[2:], ["| whitelist | 0 | 1 | 1 |", "| termination | 1 | 0 | 0 |"])
+        self.assertEqual(lines[2:], ["| allowlist | 0 | 1 | 1 |", "| termination | 1 | 0 | 0 |"])
 
     def test_all_keeps_a_run_whose_rerun_is_absent(self):
         models = {"anthropic-claude-opus-5.5": MODELS["m1"], "m2": MODELS["m2"]}
@@ -226,8 +226,32 @@ class TestTables(unittest.TestCase):
         lines = t.bucket_table(MODELS).splitlines()
         self.assertEqual(lines[0], "| violation kinds | m1 | m2 | all |")
         self.assertEqual(lines[1], "| --- | --- | --- | --- |")
-        self.assertEqual(lines[2:], ["| whitelist | 1 | 0 | 1 |",
-                                     "| whitelist + termination | 1 | 0 | 1 |"])
+        self.assertEqual(lines[2:], ["| allowlist | 1 | 0 | 1 |",
+                                     "| allowlist + termination | 1 | 0 | 1 |"])
+
+    def test_a_panel_row_follows_all_only_when_all_holds_more_than_the_panel(self):
+        one = [task("A", attempt("accepted", True))]
+        panel = {m: one for m in t.PANEL}
+        self.assertEqual([label for label, _ in t._labelled(panel)], [*sorted(t.PANEL), "all"])
+        rows = dict(t._labelled({**panel, "z": one}))
+        self.assertEqual((len(rows["all"]), len(rows["preprint panel"])), (6, 5))
+        rows = dict(t._labelled({**panel, "anthropic-claude-opus-5.5": one}))
+        self.assertNotIn("preprint panel", rows)
+        self.assertNotIn("preprint panel", dict(t._labelled({m: one for m in t.PANEL_R10})))
+
+    def test_main_names_the_panel_only_when_its_row_is_there(self):
+        for extra in ([], ["z"]):
+            with tempfile.TemporaryDirectory() as d:
+                for m in [*t.PANEL, *extra]:
+                    with open(os.path.join(d, f"humaneval-{m}.jsonl"), "w") as f:
+                        f.write(json.dumps(task("A", attempt("accepted", True))) + "\n")
+                out = os.path.join(d, "t.md")
+                t.main(["--results", d, "--out", out])
+                with open(out) as f:
+                    text = f.read()
+            self.assertEqual(text.startswith("The preprint panel row pools the five runs"),
+                             bool(extra))
+            self.assertEqual("| preprint panel | 5 | 5/5 (100.0%)" in text, bool(extra))
 
     def test_repair_table_counts_turns_to_acceptance(self):
         lines = t.repair_table(MODELS).splitlines()

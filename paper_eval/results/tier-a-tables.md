@@ -1,4 +1,4 @@
-The all rows leave out anthropic-claude-opus-5.5, because claude-opus-5-5-direct reran that model and replaces it, so the model is counted once. The all rows leave out anthropic-claude-opus-5.5-r10, because claude-opus-5-5-direct-r10 reran that model and replaces it, so the model is counted once.
+The all rows leave out anthropic-claude-opus-5.5, because claude-opus-5-5-direct reran that model and replaces it, so the model is counted once. The all rows leave out anthropic-claude-opus-5.5-r10, because claude-opus-5-5-direct-r10 reran that model and replaces it, so the model is counted once. The preprint panel row pools the five runs of the preprint's Section 4.2: claude-opus-5-5-direct, gemma4-31b-cloud, minimax-m3-cloud, nemotron-3-ultra-cloud, qwen3.5-latest.
 
 ## Task success
 
@@ -12,6 +12,7 @@ The all rows leave out anthropic-claude-opus-5.5, because claude-opus-5-5-direct
 | qwen-qwen3.5-27b | 161 | 85/161 (52.8%) | 38/161 (23.6%) | 89/161 (55.3%) | 7 |
 | qwen3.5-latest | 161 | 39/161 (24.2%) | 27/161 (16.8%) | 47/161 (29.2%) | 38 |
 | all | 966 | 564/966 (58.4%) | 239/966 (24.7%) | 578/966 (59.8%) | 48 |
+| preprint panel | 805 | 479/805 (59.5%) | 201/805 (25.0%) | 489/805 (60.7%) | 41 |
 
 Ungated pass@1 is one sample. Gated@3 allows up to four attempts, each repair prompted with the checker's violations, so its rate also reflects the extra attempts. A model error fails both gated scores. Ungated pass@1 still counts a turn 0 that ran before the error.
 
@@ -48,22 +49,23 @@ Gap is gated minus ungated, over each model's tasks. The 95% interval is Agresti
 | qwen-qwen3.5-27b | 219 | 89 | 130/219 (59.4%) | 47/85 (55.3%) | 0 | 0 |
 | qwen3.5-latest | 90 | 47 | 43/90 (47.8%) | 12/39 (30.8%) | 0 | 0 |
 | all | 1,377 | 578 | 799/1,377 (58.0%) | 325/564 (57.6%) | 0 | 0 |
+| preprint panel | 1,158 | 489 | 669/1,158 (57.8%) | 278/479 (58.0%) | 0 | 0 |
 
 A false reject is a program the gate rejected that passed its tests. The pooled column counts every attempt, so a task rejected repeatedly counts up to four times. The turn-0 column counts each task's first program only. A checker error or timeout is not a rejection. These columns count passing programs only, so a checker error on a failing program appears in neither.
 
 ## False-reject buckets
 
-| violation kinds | anthropic-claude-opus-5.5 | claude-opus-5-5-direct | gemma4-31b-cloud | minimax-m3-cloud | nemotron-3-ultra-cloud | qwen-qwen3.5-27b | qwen3.5-latest | all |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| termination | 48 | 41 | 46 | 53 | 55 | 46 | 20 | 261 |
-| type | 28 | 34 | 27 | 44 | 33 | 31 | 11 | 180 |
-| whitelist | 43 | 41 | 10 | 56 | 37 | 31 | 5 | 180 |
-| whitelist + termination | 20 | 9 | 5 | 14 | 16 | 6 | 6 | 56 |
-| whitelist + type | 15 | 9 | 8 | 16 | 10 | 8 | 1 | 52 |
-| termination + type | 11 | 10 | 11 | 10 | 12 | 5 | 0 | 48 |
-| whitelist + termination + type | 6 | 2 | 1 | 5 | 9 | 3 | 0 | 20 |
-| type + constraint | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 1 |
-| whitelist + termination + type + constraint | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 1 |
+| violation kinds | anthropic-claude-opus-5.5 | claude-opus-5-5-direct | gemma4-31b-cloud | minimax-m3-cloud | nemotron-3-ultra-cloud | qwen-qwen3.5-27b | qwen3.5-latest | all | preprint panel |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| termination | 48 | 41 | 46 | 53 | 55 | 46 | 20 | 261 | 215 |
+| allowlist | 43 | 41 | 10 | 56 | 37 | 31 | 5 | 180 | 149 |
+| type | 28 | 34 | 27 | 44 | 33 | 31 | 11 | 180 | 149 |
+| allowlist + termination | 20 | 9 | 5 | 14 | 16 | 6 | 6 | 56 | 50 |
+| allowlist + type | 15 | 9 | 8 | 16 | 10 | 8 | 1 | 52 | 44 |
+| termination + type | 11 | 10 | 11 | 10 | 12 | 5 | 0 | 48 | 43 |
+| allowlist + termination + type | 6 | 2 | 1 | 5 | 9 | 3 | 0 | 20 | 17 |
+| allowlist + termination + type + constraint | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 1 | 1 |
+| type + constraint | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 1 | 1 |
 
 Every attempt's false reject, partitioned by the set of violation kinds it reported.
 
@@ -79,6 +81,7 @@ Every attempt's false reject, partitioned by the set of violation kinds it repor
 | qwen-qwen3.5-27b | 40 | 25 | 20 | 13 | 56 | 7 | 1.06 |
 | qwen3.5-latest | 33 | 18 | 17 | 4 | 51 | 38 | 0.89 |
 | all | 255 | 200 | 122 | 74 | 267 | 48 | 1.02 |
+| preprint panel | 215 | 175 | 102 | 61 | 211 | 41 | 1.02 |
 
 Repairs before the first accept. A never-accepted task spent all three repairs and is left out of the mean.
 
@@ -94,6 +97,7 @@ Repairs before the first accept. A never-accepted task spent all three repairs a
 | qwen-qwen3.5-27b | 426 | 0.32 | 0.42 |
 | qwen3.5-latest | 374 | 0.32 | 0.37 |
 | all | 2,422 | 0.32 | 0.37 |
+| preprint panel | 1,996 | 0.32 | 0.37 |
 
 Wall time per check over every attempt, nearest-rank percentiles.
 

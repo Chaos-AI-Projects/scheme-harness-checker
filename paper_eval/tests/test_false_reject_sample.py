@@ -42,7 +42,7 @@ class TestPool(unittest.TestCase):
 
     def test_pool_carries_code_kinds_and_violations(self):
         p = s.pool(MODELS)[1]
-        self.assertEqual((p["code"], p["kinds"], p["violations"]), ("(a)", "whitelist", WL))
+        self.assertEqual((p["code"], p["kinds"], p["violations"]), ("(a)", "allowlist", WL))
 
 
 class TestDraw(unittest.TestCase):
@@ -81,6 +81,8 @@ class TestTally(unittest.TestCase):
     def test_table_lists_each_bucket_and_a_total(self):
         text = s.tally_table(self.ROWS)
         self.assertIn("| termination | 2 | 1 | 0 | 1 |", text)
+        # The labels file says whitelist; the table uses the paper's word.
+        self.assertIn("| allowlist | 1 | 0 | 0 | 1 |", text)
         self.assertIn("| all | 4 | 1 | 1 | 2 |", text)
 
     def test_table_separator_has_one_cell_per_column(self):

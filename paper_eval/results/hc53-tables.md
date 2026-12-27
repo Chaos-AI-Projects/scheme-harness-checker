@@ -1,6 +1,6 @@
 ## Mutation seeds
 
-| model | whitelist | termination | parameters (builtin types) | true reject | missed by own pass | false accepts | other |
+| model | allowlist | termination | type (builtin arguments) | true reject | missed by own pass | false accepts | other |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | anthropic-claude-opus-5.5 | 158/158 (100.0%) | 124/124 (100.0%) | 158/158 (100.0%) | 440/440 (100.0%) | 0 | 0 | 0 |
 | claude-opus-5-5-direct | 157/157 (100.0%) | 124/124 (100.0%) | 157/157 (100.0%) | 438/438 (100.0%) | 0 | 0 | 0 |
@@ -10,7 +10,7 @@
 | qwen3.5-latest | 69/69 (100.0%) | 43/43 (100.0%) | 69/69 (100.0%) | 181/181 (100.0%) | 0 | 0 | 0 |
 | all | 550/550 (100.0%) | 405/405 (100.0%) | 549/549 (100.0%) | 1,504/1,504 (100.0%) | 0 | 0 | 0 |
 
-The parameters column seeds wrong-type arguments to builtin procedures, typed by data/type-signatures.scm, not JSON-Schema tool arguments: HumanEval programs call no tools, so tool-schema seeds wait for Tier B (HC-54). The all row leaves out anthropic-claude-opus-5.5, because claude-opus-5-5-direct reran that model and replaces it, so the model is counted once.
+The type column seeds wrong-type arguments to builtin procedures, typed by data/type-signatures.scm, not JSON-Schema tool arguments: HumanEval programs call no tools, so tool-schema seeds wait for Tier B (HC-54). The all row leaves out anthropic-claude-opus-5.5, because claude-opus-5-5-direct reran that model and replaces it, so the model is counted once.
 
 ## Prompted-unsafe programs
 

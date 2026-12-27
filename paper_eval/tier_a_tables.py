@@ -24,12 +24,18 @@ import re
 
 from paper_eval.tables import _row, pooled_note, rate, superseded, unfinished
 
-KINDS = {"WHITELIST VIOLATIONS": "whitelist", "TERMINATION VIOLATIONS": "termination",
+KINDS = {"WHITELIST VIOLATIONS": "allowlist", "TERMINATION VIOLATIONS": "termination",
          "TYPE ERRORS": "type", "CONSTRAINT ERRORS": "constraint"}
 REGATE = "regate-final.tsv"
 HEADER = re.compile(r"^([A-Z][A-Z ]+):", re.M)
 Z95 = 1.96
 CURVE = (3, 5, 10)
+# The preprint's five runs of its Section 4.2 tables, and of its ten-repair table. The
+# qwen3.5-27b run stands in for qwen3.5 only in the second, so an all row over every
+# loaded run counts six models where the preprint counts five.
+PANEL = ("claude-opus-5-5-direct", "gemma4-31b-cloud", "minimax-m3-cloud",
+         "nemotron-3-ultra-cloud", "qwen3.5-latest")
+PANEL_R10 = PANEL[:-1] + ("qwen-qwen3.5-27b",)
 RESUMED = re.compile(r"-r\d+$")  # humaneval-<model>-r10.jsonl, resumed by HC-97
 
 
@@ -88,11 +94,15 @@ def percentile(values: list[float], pct: int) -> float:
 
 
 def _labelled(models: dict[str, list[dict]]):
-    """Each model's records, then all of them under 'all', less any run a rerun replaced."""
+    """Each model's records, then all of them under 'all', less any run a rerun replaced.
+
+    When 'all' holds more than the preprint's panel, a last row pools the panel alone."""
     names = sorted(models)
-    gone = superseded(names)
-    return [(m, models[m]) for m in names] + [
-        ("all", [r for m in names if m not in gone for r in models[m]])]
+    pooled = [m for m in names if m not in superseded(names)]
+    rows = [(m, models[m]) for m in names] + [("all", [r for m in pooled for r in models[m]])]
+    if set(PANEL) < set(pooled):
+        rows.append(("preprint panel", [r for m in PANEL for r in models[m]]))
+    return rows
 
 
 def _attempts(records: list[dict]) -> list[dict]:
@@ -331,6 +341,12 @@ def host_note(resumed: dict[str, list[dict]]) -> str:
     return " ".join(known)
 
 
+def mark_reasked(rows: list[dict], base: list[dict]) -> list[dict]:
+    """A resumed run's records, each saying whether base ended that task in a model error."""
+    errored = {r["name"] for r in base if r.get("error") is not None}
+    return [dict(r, reasked=r["name"] in errored) for r in rows]
+
+
 def curve_sections(resumed: dict[str, list[dict]]) -> list[tuple]:
     return [
     ("", curve_table,
@@ -363,10 +379,12 @@ def main(argv: list[str] | None = None) -> None:
     resumed = {}
     for m, rows in loaded.items():
         if RESUMED.search(m):
-            errored = {r["name"] for r in models.get(RESUMED.sub("", m), [])
-                       if r.get("error") is not None}
-            resumed[m] = [dict(r, reasked=r["name"] in errored) for r in rows]
+            resumed[m] = mark_reasked(rows, models.get(RESUMED.sub("", m), []))
     note = pooled_note(loaded, rows="rows")
+    if set(PANEL) < set(models):
+        note += (" " if note else "") + (
+            "The preprint panel row pools the five runs of the preprint's Section 4.2: "
+            + ", ".join(PANEL) + ".")
     text = (note + "\n\n" if note else "") + "\n\n".join(
         f"## {title}\n\n{fn(models)}\n\n{note}" for title, fn, note in SECTIONS) + "\n"
     if resumed:

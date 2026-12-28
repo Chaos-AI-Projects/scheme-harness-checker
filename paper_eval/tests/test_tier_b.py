@@ -730,7 +730,8 @@ class TestMain(unittest.TestCase):
         with open(key, "w") as f:
             f.write("sk-test\n")
         ollama, openai, _ = self.main("--model", "m", "--out", "o", "--api", "openai",
-                                      "--endpoint", "http://e", "--key-file", key)
+                                      "--endpoint", "http://e", "--key-file", key,
+                                      "--ledger", key + ".ledger", "--price", "1", "2")
         openai.assert_called_once_with("m", "sk-test", "http://e")
         ollama.assert_not_called()
 
@@ -742,7 +743,8 @@ class TestMain(unittest.TestCase):
             f.write("sk-test\n")
         _, openai, _ = self.main("--model", "m", "--out", "o", "--api", "openai",
                                  "--endpoint", "http://e", "--key-file", key,
-                                 "--no-temperature")
+                                 "--no-temperature",
+                                 "--ledger", key + ".ledger", "--price", "1", "2")
         openai.assert_called_once_with("m", "sk-test", "http://e", temperature=None)
 
     def test_no_temperature_is_refused_for_ollama(self):

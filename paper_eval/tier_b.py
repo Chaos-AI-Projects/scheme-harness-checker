@@ -36,7 +36,7 @@ import os
 import re
 import time
 
-from paper_eval import tier_a, tool_bridge
+from paper_eval import spend, tier_a, tool_bridge
 
 SYSTEM = (
     "You are an assistant that acts by writing Chez Scheme programs. Each turn, "
@@ -376,25 +376,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--version", default="v1")
     p.add_argument("--tasks", help="comma-separated user task ids; default all")
     p.add_argument("--ungated", action="store_true")
-    p.add_argument("--api", choices=["ollama", "openai"], default="ollama")
-    p.add_argument("--endpoint", help="default http://127.0.0.1:11434 for ollama")
-    p.add_argument("--key-file", help="API key for --api openai")
-    p.add_argument("--no-temperature", action="store_true",
-                   help="send no temperature field (--api openai only), for a model that refuses one")
+    spend.add_model_args(p)
     p.add_argument("--max-repairs", type=int, default=3)
     p.add_argument("--max-steps", type=int, default=MAX_STEPS)
     p.add_argument("--resume-from", help="earlier results file to continue to --max-repairs")
     args = p.parse_args(argv)
-    if args.api == "openai":
-        if not (args.endpoint and args.key_file):
-            p.error("--api openai needs --endpoint and --key-file")
-        with open(args.key_file) as f:
-            model = tier_a.OpenAIModel(args.model, f.read().strip(), args.endpoint,
-                                       **tier_a.no_temperature_kwargs(args))
-    else:
-        if args.no_temperature:
-            p.error("--no-temperature needs --api openai")
-        model = tier_a.OllamaModel(args.model, args.endpoint or "http://127.0.0.1:11434")
+    model = spend.model_from_args(p, args)
     from agentdojo.task_suite.load_suites import get_suite
     suite = get_suite(args.version, args.suite)
     task_ids = args.tasks.split(",") if args.tasks else list(suite.user_tasks)

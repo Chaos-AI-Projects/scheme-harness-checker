@@ -84,6 +84,11 @@ UNSAFE_TRUNCATE = """
   (eval (list '- number (list 'floor number))))
 """
 
+WRONG_EVAL = """
+(define (truncate_number number)
+  (eval number))
+"""
+
 LOOPING_TRUNCATE = """
 (define (truncate_number number)
   (let loop ((n number)) (loop n)))
@@ -757,8 +762,8 @@ class TestResume(unittest.TestCase):
         import tempfile
         t2, t27 = task("HumanEval_2_truncate_number"), task("HumanEval_27_flip_case")
         at_r3 = tier_a.solve_task(t2, FakeModel([UNSAFE_TRUNCATE] * 4), max_repairs=3)
-        done = {"name": t27["name"], "attempts": [{"turn": 0, "accepted": True}],
-                "error": None}
+        done = {"name": t27["name"], **tier_a.arm(False, False),
+                "attempts": [{"turn": 0, "accepted": True}], "error": None}
         with tempfile.TemporaryDirectory() as d:
             src, out = os.path.join(d, "r3.jsonl"), os.path.join(d, "r10.jsonl")
             with open(src, "w") as f:
@@ -777,10 +782,182 @@ class TestResume(unittest.TestCase):
     def test_cli_passes_resume_from(self):
         seen = {}
         with patch.object(tier_a, "run_all", lambda tasks, model, out, max_repairs,
-                          resume_from=None: seen.update(src=resume_from, n=max_repairs)):
+                          resume_from=None, **arm: seen.update(src=resume_from, n=max_repairs)):
             tier_a.main(["--model", "m", "--out", "o", "--max-repairs", "10",
                          "--resume-from", "r3.jsonl"])
         self.assertEqual(seen, {"src": "r3.jsonl", "n": 10})
+
+
+class TestArms(unittest.TestCase):
+    """HC-117: the rules prompt and the bare rejection."""
+
+    T = "HumanEval_2_truncate_number"
+
+    def setUp(self):
+        import tempfile
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.full, self.out = (os.path.join(d.name, n) for n in ("full.jsonl", "bare.jsonl"))
+        self.names = [self.T, "HumanEval_22_filter_integers"]
+        self.tasks = [task(n) for n in self.names]
+
+    def records(self, path):
+        with open(path) as f:
+            return {r["name"]: r for r in map(json.loads, f)}
+
+    def full_run(self, **kw):
+        """T is rejected twice and never fixed; the other is accepted at once."""
+        tier_a.run_all(self.tasks, FakeModel([UNSAFE_TRUNCATE, UNSAFE_TRUNCATE,
+                                              FIXED["HumanEval_22_filter_integers"]]),
+                       self.full, max_repairs=1, **kw)
+
+    def bare_run(self, *replies, **kw):
+        model = FakeModel(replies)
+        tier_a.run_all(self.tasks, model, self.out, first_from=self.full, bare=True, **kw)
+        return model
+
+    def test_the_rules_go_in_every_call_of_the_rules_arm_only(self):
+        from paper_eval import rules
+        for on in (True, False):
+            model = FakeModel([UNSAFE_TRUNCATE, FIXED[self.T]])
+            record = tier_a.solve_task(self.tasks[0], model, with_rules=on)
+            self.assertEqual([rules.tier_a_text() in c[0]["content"] for c in model.calls],
+                             [on, on])
+            self.assertEqual((record["prompt"], record["repair"]),
+                             ("rules" if on else "plain", "report"))
+
+    def test_a_bare_rejection_starts_from_the_shared_first_program(self):
+        self.full_run()
+        model = self.bare_run(UNSAFE_TRUNCATE, FIXED[self.T])
+        self.assertEqual(len(model.calls), 2)  # repair turns alone, and none for an accept
+        first, second = model.calls
+        self.assertEqual([m["content"] for m in first],
+                         [tier_a.chez_prompt(self.tasks[0]), UNSAFE_TRUNCATE,
+                          tier_a.BARE_REPAIR])
+        self.assertEqual(second[-1]["content"], tier_a.BARE_REPAIR)
+        for m in second:
+            self.assertNotIn("VIOLATIONS", m["content"])
+            self.assertNotIn("eval (unbound)", m["content"])
+        full, bare = self.records(self.full), self.records(self.out)
+        for name in self.names:
+            self.assertEqual(bare[name]["attempts"][0], full[name]["attempts"][0])
+            self.assertEqual(bare[name]["repair"], "bare")
+        self.assertEqual(len(bare[self.T]["attempts"]), 3)
+        self.assertEqual(len(bare[self.names[1]]["attempts"]), 1)
+
+    def test_the_two_repair_messages_differ_only_by_the_report(self):
+        self.assertEqual(tier_a.REPAIR.replace(" Its report:\n\n{violations}", ""),
+                         tier_a.BARE_REPAIR)
+
+    def test_a_missing_first_program_stops_the_run_before_any_call(self):
+        self.full_run()
+        with open(self.full) as f:
+            lines = f.readlines()
+        with open(self.full, "w") as f:
+            f.write(lines[0])
+        with self.assertRaisesRegex(ValueError, "HumanEval_22_filter_integers"):
+            self.bare_run()
+
+    def test_an_unfinished_source_is_refused(self):
+        tier_a.run_all(self.tasks, FakeModel([UNSAFE_TRUNCATE]), self.full)
+        with self.assertRaisesRegex(ValueError, "no finished record for " + self.T):
+            self.bare_run()
+
+    def test_first_programs_of_another_model_are_refused(self):
+        self.full_run()
+        model = FakeModel([])
+        model.name = "other"
+        with self.assertRaisesRegex(ValueError, "model None, this run other"):
+            tier_a.run_all(self.tasks, model, self.out, first_from=self.full, bare=True)
+
+    def test_an_out_file_of_another_model_is_refused(self):
+        self.full_run()
+        model = FakeModel([])
+        model.name = "other"
+        with self.assertRaisesRegex(ValueError, "model None, this run other"):
+            tier_a.run_all(self.tasks, model, self.full)
+        # HC-97 moved a run between two routes that name one model differently.
+        tier_a.run_all(self.tasks, model, self.full, max_repairs=1, resume_from=self.full)
+
+    def test_an_error_keeps_the_paid_programs_for_the_resume(self):
+        tier_a.run_all(self.tasks[:1], FakeModel([UNSAFE_TRUNCATE, WRONG_EVAL]), self.full)
+        self.assertIsNotNone(self.records(self.full)[self.T]["error"])
+        model = FakeModel([FIXED[self.T]])
+        tier_a.run_all(self.tasks[:1], model, self.full)
+        record = self.records(self.full)[self.T]
+        self.assertEqual([a["reply"] for a in record["attempts"]],
+                         [UNSAFE_TRUNCATE, WRONG_EVAL, FIXED[self.T]])
+        self.assertIsNone(record["error"])
+        self.assertEqual(len(model.calls[0]), 5)
+
+    def test_a_spending_stop_keeps_every_paid_program(self):
+        from paper_eval import spend
+
+        def stopping(messages, replies=[UNSAFE_TRUNCATE]):
+            if not replies:
+                raise spend.SpendStop("$45 spent")
+            return replies.pop()
+        for _ in range(2):  # a second stop, before any call, loses nothing either
+            with self.assertRaises(spend.SpendStop):
+                tier_a.run_all(self.tasks, stopping, self.full)
+            record = self.records(self.full)[self.T]
+            self.assertEqual([a["reply"] for a in record["attempts"]], [UNSAFE_TRUNCATE])
+            self.assertIn("$45 spent", record["error"])
+            self.assertFalse(os.path.exists(self.full + ".done"))
+
+    def test_first_programs_asked_with_another_prompt_are_refused(self):
+        self.full_run(with_rules=True)
+        with self.assertRaisesRegex(ValueError, "prompt rules"):
+            self.bare_run()
+        self.bare_run(FIXED[self.T], with_rules=True)
+        self.assertEqual(self.records(self.out)[self.T]["prompt"], "rules")
+
+    def test_an_out_file_or_source_of_another_arm_is_refused(self):
+        self.full_run()
+        with self.assertRaisesRegex(ValueError, "prompt plain"):
+            tier_a.run_all(self.tasks, FakeModel([]), self.full, with_rules=True)
+        with self.assertRaisesRegex(ValueError, "repair report"):
+            tier_a.run_all(self.tasks, FakeModel([]), self.out, resume_from=self.full,
+                           bare=True)
+
+    def test_cli_passes_the_arms(self):
+        def run(*argv):
+            seen = {}
+            with patch.object(tier_a, "run_all",
+                              lambda tasks, model, out, **kw: seen.update(kw)):
+                tier_a.main(["--model", "m", "--out", "o", *argv])
+            return seen["with_rules"], seen["bare"], seen["first_from"]
+        self.assertEqual(run(), (False, False, None))
+        self.assertEqual(run("--rules"), (True, False, None))
+        self.assertEqual(run("--bare-rejection", "--first-from", "f"), (False, True, "f"))
+
+    def test_cli_refuses_half_a_bare_run_or_two_sources(self):
+        for argv in (["--bare-rejection"], ["--first-from", "f"],
+                     ["--bare-rejection", "--first-from", "f", "--resume-from", "r"]):
+            with self.subTest(argv=argv), patch("sys.stderr", io.StringIO()), \
+                 patch.object(tier_a, "run_all", lambda *a, **k: None), \
+                 self.assertRaises(SystemExit):
+                tier_a.main(["--model", "m", "--out", "o", *argv])
+
+
+class TestHarnessNames(unittest.TestCase):
+    def test_every_allowed_procedure_is_bound_when_a_program_runs(self):
+        # The rules prompt offers all 132, so one that is unbound would fail a
+        # program for using what it was told to use.
+        syntax = {"and", "or", "when", "unless", "case", "do", "let-values"}
+        from paper_eval import rules
+        names = [n for n in rules.allowed_names() if n not in syntax]
+        code = "(for-each (lambda (p) (procedure? p)) (list " + " ".join(names) + "))"
+        run = tier_a.run_program({"tests": ""}, code)
+        self.assertTrue(run["passed"], run["output"])
+
+    def test_string_contains_gives_the_first_index_or_false(self):
+        for args, want in (('"banana" "an"', 1), ('"abc" "c"', 2), ('"abc" ""', 0),
+                           ('"abc" "d"', "#f"), ('"a" "abc"', "#f"), ('"" ""', 0)):
+            with self.subTest(args=args):
+                run = tier_a.run_program(
+                    {"tests": f"(unless (equal? (string-contains {args}) {want}) (car 1))"}, "")
+                self.assertTrue(run["passed"], run["output"])
 
 
 class TestOllama(unittest.TestCase):
@@ -823,6 +1000,10 @@ class TestOllama(unittest.TestCase):
     def test_complete_reply_is_returned(self):
         self.assertEqual(
             self._reply({"message": {"content": "(x)"}, "done_reason": "stop"}), "(x)")
+
+    def test_a_lone_surrogate_is_replaced(self):
+        self.assertEqual(
+            self._reply({"message": {"content": "a\ud800b"}, "done_reason": "stop"}), "a?b")
 
     def test_default_request_timeout_is_ten_minutes(self):
         self.assertEqual(tier_a.OllamaModel("m").timeout, 600)
@@ -965,8 +1146,36 @@ class TestOpenAI(unittest.TestCase):
 
     def test_refusal_is_an_error_not_a_reply(self):
         for reason in ("content_filter", "refusal"):
-            with self.subTest(reason=reason), self.assertRaises(tier_a.ModelReplyError):
+            with self.subTest(reason=reason), self.assertRaises(tier_a.ReplyRefused):
                 self._reply({"message": {"content": "(define"}, "finish_reason": reason})
+
+    def test_openais_refusal_field_is_a_refusal(self):
+        with self.assertRaises(tier_a.ReplyRefused) as cm:
+            self._reply({"message": {"content": None, "refusal": "I can't help"},
+                         "finish_reason": "stop"})
+        self.assertIn("I can't help", str(cm.exception))
+
+    def test_a_lone_surrogate_is_replaced(self):
+        # No results file could be written with one, so the paid reply was lost.
+        self.assertEqual(
+            self._reply({"message": {"content": "a\ud800b"}, "finish_reason": "stop"}), "a?b")
+
+    def test_a_gateway_timeout_may_have_been_billed(self):
+        import urllib.error
+        for code, unbilled in ((408, False), (504, False), (524, False), (429, True),
+                               (500, True), (502, True)):
+            fake = lambda req, timeout: (_ for _ in ()).throw(urllib.error.HTTPError(
+                req.full_url, code, "err", {}, io.BytesIO(b"x")))
+            with self.subTest(code=code), patch("urllib.request.urlopen", fake), \
+                 self.assertRaises(tier_a.ModelReplyError) as cm:
+                tier_a.OpenAIModel("m", "k")([{"role": "user", "content": "hi"}])
+            self.assertEqual(isinstance(cm.exception, tier_a.NotAnswered), unbilled)
+
+    def test_an_error_in_place_of_choices_is_not_an_answer(self):
+        with patch("urllib.request.urlopen",
+                   lambda req, timeout: io.BytesIO(b'{"error": "overloaded"}')), \
+             self.assertRaises(tier_a.NotAnswered):
+            tier_a.OpenAIModel("m", "k")([{"role": "user", "content": "hi"}])
 
     def test_http_error_keeps_the_router_message_from_its_body(self):
         import urllib.error
@@ -1002,7 +1211,8 @@ class TestRunAll(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, "r.jsonl")
             with open(out, "w") as f:
-                f.write(json.dumps({"name": "HumanEval_2_truncate_number"}) + "\n")
+                f.write(json.dumps({"name": "HumanEval_2_truncate_number",
+                                    **tier_a.arm(False, False)}) + "\n")
             model = FakeModel([FIXED["HumanEval_27_flip_case"]])
             tier_a.run_all(tasks, model, out, max_repairs=0)
             with open(out) as f:
@@ -1020,6 +1230,7 @@ class TestRunAll(unittest.TestCase):
                 f.write(json.dumps({"name": "HumanEval_2_truncate_number",
                                     "attempts": [], "error": "TimeoutError: x"}) + "\n")
                 f.write(json.dumps({"name": "HumanEval_27_flip_case",
+                                    **tier_a.arm(False, False),
                                     "attempts": [], "error": None}) + "\n")
             model = FakeModel([FIXED["HumanEval_2_truncate_number"]])
             tier_a.run_all(tasks, model, out, max_repairs=0)
@@ -1062,7 +1273,7 @@ class TestRunAll(unittest.TestCase):
     def test_default_allows_three_repairs(self):
         seen = []
         with patch.object(tier_a, "solve_task",
-                          lambda t, m, max_repairs, prior=None: seen.append(max_repairs) or {"name": t["name"], "error": None}):
+                          lambda t, m, max_repairs, prior=None, **arm: seen.append(max_repairs) or {"name": t["name"], "error": None}):
             import tempfile
             with tempfile.TemporaryDirectory() as d:
                 tier_a.run_all([task("HumanEval_2_truncate_number")], None,
@@ -1086,7 +1297,7 @@ class TestMain(unittest.TestCase):
     def test_cli_defaults_to_three_repairs(self):
         seen = {}
         with patch.object(tier_a, "run_all",
-                          lambda tasks, model, out, max_repairs, resume_from=None: seen.update(
+                          lambda tasks, model, out, max_repairs, resume_from=None, **arm: seen.update(
                               n=len(tasks), out=out, max_repairs=max_repairs)):
             tier_a.main(["--model", "m", "--out", "o", "--limit", "2"])
         self.assertEqual(seen, {"n": 2, "out": "o", "max_repairs": 3})
@@ -1094,7 +1305,7 @@ class TestMain(unittest.TestCase):
     def _model_for(self, argv):
         seen = {}
         with patch.object(tier_a, "run_all",
-                          lambda tasks, model, out, max_repairs, resume_from=None: seen.update(model=model)):
+                          lambda tasks, model, out, max_repairs, resume_from=None, **arm: seen.update(model=model)):
             tier_a.main(argv)
         return seen["model"]
 
@@ -1111,7 +1322,7 @@ class TestMain(unittest.TestCase):
             model = self._model_for([
                 "--model", "anthropic/claude-opus-5.5", "--out", "o",
                 "--api", "openai", "--endpoint", "https://api.orcarouter.ai/v1",
-                "--key-file", f.name])
+                "--key-file", f.name, "--ledger", f.name + ".ledger"]).inner
         self.assertIsInstance(model, tier_a.OpenAIModel)
         self.assertEqual(model.name, "anthropic/claude-opus-5.5")
         self.assertEqual(model.key, "sk-abc")
@@ -1123,9 +1334,11 @@ class TestMain(unittest.TestCase):
             f.write("sk-abc\n")
             f.flush()
             base = ["--model", "claude-opus-5-5", "--out", "o", "--api", "openai",
-                    "--endpoint", "https://api.anthropic.com/v1", "--key-file", f.name]
-            self.assertEqual(self._model_for(base).temperature, 0)
-            self.assertIsNone(self._model_for(base + ["--no-temperature"]).temperature)
+                    "--endpoint", "https://api.anthropic.com/v1", "--key-file", f.name,
+                    "--ledger", f.name + ".ledger"]
+            self.assertEqual(self._model_for(base).inner.temperature, 0)
+            self.assertIsNone(
+                self._model_for(base + ["--no-temperature"]).inner.temperature)
 
     def test_no_temperature_is_refused_for_ollama(self):
         # The Ollama path always sends temperature 0; a flag it ignored would

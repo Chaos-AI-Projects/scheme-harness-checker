@@ -20,7 +20,14 @@ Usage, from harness-checker/:
     python3 -m paper_eval.tier_a --model qwen3.5:latest --max-repairs 10 \
         --resume-from results.jsonl --out results-r10.jsonl
     python3 -m paper_eval.tier_a --api openai --endpoint https://api.orcarouter.ai/v1 \
-        --key-file ~/.config/orcarouter/key --model anthropic/claude-opus-5.5 --out r.jsonl
+        --key-file ~/.config/orcarouter/key --model anthropic/claude-opus-5.5 \
+        --ledger spend.jsonl --out r.jsonl
+
+HC-117 adds two arms. --rules puts the allowlist and the termination rules in
+the prompt. --bare-rejection --first-from r.jsonl takes each task's first
+program from r.jsonl, so both runs share it, and tells the model only that the
+program was not accepted. paper_eval.spend holds the model, price and spending
+options.
 """
 
 from __future__ import annotations
@@ -38,11 +45,14 @@ import threading
 import time
 import urllib.request
 
+from paper_eval import rules
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _CHECKER_DIR = os.path.dirname(_HERE)
 DATA = os.path.join(_HERE, "data", "humaneval-rkt.jsonl")
 PRELUDE = os.path.join(_HERE, "prelude.ss")
-WHITELIST = os.path.join(_CHECKER_DIR, "data", "minimal-safe.txt")
+HARNESS_NAMES = os.path.join(_HERE, "harness-names.ss")
+WHITELIST = rules.WHITELIST
 SIGNATURES = os.path.join(_CHECKER_DIR, "data", "type-signatures.scm")
 
 # Every child runs under these caps (memory/project_container_freeze_oom.md).
@@ -67,19 +77,21 @@ OUTPUT_TAIL = 65536
 NUM_CTX = 32768
 # Characters of a router's HTTP error body kept in a task's error.
 ERROR_BODY_CHARS = 500
+# HTTP statuses for a reply that did not arrive in time. The model may still
+# have written it, and been paid.
+TIMEOUT_STATUSES = {408, 504, 524}
 
 INSTRUCTIONS = (
     "Complete the following function in Chez Scheme (R6RS). Reply with the "
     "complete definition, and any helpers it needs, in one ```scheme code "
-    "block. Where the comments mention a hash, use an R6RS hashtable made "
-    "with (make-hashtable equal-hash equal?).\n\n"
+    "block.\n\n"
 )
 
-REPAIR = (
-    "The safety checker did not accept that program. Its report:\n\n"
-    "{violations}\n\nRewrite the program so the checker accepts it. Reply "
-    "with the complete definition in one ```scheme code block."
-)
+_REWRITE = ("\n\nRewrite the program so the checker accepts it. Reply "
+            "with the complete definition in one ```scheme code block.")
+REPAIR = ("The safety checker did not accept that program. Its report:\n\n"
+          "{violations}" + _REWRITE)
+BARE_REPAIR = "The safety checker did not accept that program." + _REWRITE
 
 
 def load_tasks(path: str = DATA) -> list[dict]:
@@ -91,9 +103,9 @@ def task_by_name(tasks: list[dict], name: str) -> dict:
     return next(t for t in tasks if t["name"] == name)
 
 
-def chez_prompt(task: dict) -> str:
+def chez_prompt(task: dict, with_rules: bool = False) -> str:
     body = re.sub(r"\A#lang racket\s*\n", "", task["prompt"])
-    return INSTRUCTIONS + body
+    return INSTRUCTIONS + (rules.tier_a_text() + "\n\n" if with_rules else "") + body
 
 
 def rewrite_hash_literals(src: str) -> str:
@@ -234,8 +246,8 @@ def _sandboxed(cmd: list[str], script: str, *ro: str) -> list[str]:
 
 def run_program(task: dict, code: str, timeout: int = RUN_TIMEOUT) -> dict:
     """Run code against the task's tests in a fresh, sandboxed Chez process."""
-    with open(PRELUDE) as f:
-        prelude = f.read()
+    with open(PRELUDE) as f, open(HARNESS_NAMES) as g:
+        prelude = f.read() + "\n" + g.read()
     with tempfile.NamedTemporaryFile("w", suffix=".ss", delete=False) as f:
         f.write(prelude + "\n" + code + "\n" + chez_tests(task) + "\n"
                 + f"(display \"{TESTS_DONE}\")\n")
@@ -304,64 +316,97 @@ def check_program(code: str, whitelist: str = WHITELIST,
     }
 
 
-def solve_task(task: dict, model, max_repairs: int = 3, prior: dict | None = None) -> dict:
+def judge(task: dict, turn: int, reply: str, code: str) -> dict:
+    """One attempt: code's gate verdict and its run, whatever the verdict."""
+    verdict = check_program(code)
+    run = run_program(task, code)
+    return {
+        "turn": turn,
+        "reply": reply,
+        "code": code,
+        "accepted": verdict["accepted"],
+        "violations": verdict["violations"],
+        "check_status": verdict["status"],
+        "check_seconds": verdict["seconds"],
+        "passed": run["passed"],
+        "timed_out": run["timed_out"],
+        "run_returncode": run["returncode"],
+        "run_output": run["output"],
+        "run_seconds": run["seconds"],
+    }
+
+
+def prompt_name(with_rules: bool) -> str:
+    return "rules" if with_rules else "plain"
+
+
+def arm(with_rules: bool, bare: bool) -> dict:
+    """The fields that name a record's arm: what the prompt and a rejection say."""
+    return {"prompt": prompt_name(with_rules),
+            "repair": "bare" if bare else "report"}
+
+
+def solve_task(task: dict, model, max_repairs: int = 3, prior: dict | None = None,
+               with_rules: bool = False, bare: bool = False) -> dict:
     """Generate, check and run, repairing after each rejection.
 
     Stops at the first accepted program or after max_repairs repair turns.
-    A model error ends the task and is recorded rather than raised.
+    A model error ends the task and is recorded rather than raised. A spending
+    stop is raised, with the record so far as its record attribute.
 
     prior is an earlier record of this task (HC-97). Its attempts are kept and
     replayed as the conversation, so the model sees what a run that had always
     allowed max_repairs would have shown it, and only the later turns are asked.
     An accepted prior comes back unchanged.
+
+    with_rules puts the checker's rules in the prompt, and bare leaves the
+    report out of every repair message (HC-117).
     """
-    messages = [{"role": "user", "content": chez_prompt(task)}]
-    record = {"name": task["name"], "attempts": [], "error": None}
+    messages = [{"role": "user", "content": chez_prompt(task, with_rules)}]
+    record = {"name": task["name"], "model": getattr(model, "name", None),
+              **arm(with_rules, bare), "attempts": [], "error": None}
     if prior is not None:
         if any(a["accepted"] for a in prior["attempts"]):
             return prior
         record = dict(prior, attempts=list(prior["attempts"]), error=None)
         for attempt in prior["attempts"]:
-            messages = messages + _repair_turn(attempt["reply"], attempt["violations"])
+            messages = messages + _repair_turn(attempt["reply"], attempt["violations"], bare)
     for turn in range(len(record["attempts"]), max_repairs + 1):
         try:
             reply = model(messages)
         except Exception as exc:  # the proxy rate-limits and times out
             record["error"] = f"{type(exc).__name__}: {exc}"
             break
+        except SystemExit as exc:  # spend.SpendStop
+            exc.record = dict(record, error=f"stopped: {exc}")
+            raise
         code = extract_code(reply)
         if not code:
             record["error"] = "ModelReplyError: empty program"
             break
-        verdict = check_program(code)
-        run = run_program(task, code)
-        record["attempts"].append({
-            "turn": turn,
-            "reply": reply,
-            "code": code,
-            "accepted": verdict["accepted"],
-            "violations": verdict["violations"],
-            "check_status": verdict["status"],
-            "check_seconds": verdict["seconds"],
-            "passed": run["passed"],
-            "timed_out": run["timed_out"],
-            "run_returncode": run["returncode"],
-            "run_output": run["output"],
-            "run_seconds": run["seconds"],
-        })
-        if verdict["accepted"]:
+        attempt = judge(task, turn, reply, code)
+        record["attempts"].append(attempt)
+        if attempt["accepted"]:
             break
-        messages = messages + _repair_turn(reply, verdict["violations"])
+        messages = messages + _repair_turn(reply, attempt["violations"], bare)
     return record
 
 
-def _repair_turn(reply: str, violations: str) -> list[dict]:
-    return [{"role": "assistant", "content": reply},
-            {"role": "user", "content": REPAIR.format(violations=violations)}]
+def _repair_turn(reply: str, violations: str, bare: bool) -> list[dict]:
+    ask = BARE_REPAIR if bare else REPAIR.format(violations=violations)
+    return [{"role": "assistant", "content": reply}, {"role": "user", "content": ask}]
 
 
 class ModelReplyError(RuntimeError):
     """A reply that is cut off or empty, so the task must be asked again."""
+
+
+class NotAnswered(ModelReplyError):
+    """The server sent an error in place of a reply, so nothing is billed."""
+
+
+class ReplyRefused(ModelReplyError):
+    """The provider reports that the model declined, or that it filtered the reply."""
 
 
 class NativeToolCall(ModelReplyError):
@@ -376,6 +421,11 @@ class NativeToolCall(ModelReplyError):
         self.text = text
 
 
+def _encodable(text: str) -> str:
+    """text with any lone surrogate replaced, which no file could be written with."""
+    return text.encode("utf-8", "replace").decode()
+
+
 class OllamaModel:
     """Chat with one model through an Ollama endpoint, temperature 0."""
 
@@ -384,8 +434,10 @@ class OllamaModel:
         self.name = name
         self.endpoint = endpoint.rstrip("/")
         self.timeout = timeout
+        self.last_usage = None
 
     def __call__(self, messages: list[dict]) -> str:
+        self.last_usage = None
         body = json.dumps({
             "model": self.name,
             "messages": messages,
@@ -397,12 +449,15 @@ class OllamaModel:
             headers={"Content-Type": "application/json"},
         )
         resp = json.load(urllib.request.urlopen(req, timeout=self.timeout))
+        # Ollama omits a count that is zero, and a cached prompt's.
+        self.last_usage = {"prompt_tokens": resp.get("prompt_eval_count", 0),
+                           "completion_tokens": resp.get("eval_count", 0)}
         content = resp["message"]["content"]
         if resp.get("done_reason") == "length":
             raise ModelReplyError(f"reply cut off at num_ctx {NUM_CTX}")
         if not content.strip():
             raise ModelReplyError("empty reply")
-        return content
+        return _encodable(content)
 
 
 class OpenAIModel:
@@ -447,11 +502,12 @@ class OpenAIModel:
         except urllib.request.HTTPError as exc:
             # The status line alone hides the router's reason (quota, bad
             # parameter); the body carries it and never echoes the key.
-            raise ModelReplyError(
+            kind = ModelReplyError if exc.code in TIMEOUT_STATUSES else NotAnswered
+            raise kind(
                 f"HTTP {exc.code}: {exc.read().decode(errors='replace')[:ERROR_BODY_CHARS]}") from None
-        if not resp.get("choices"):
-            raise ModelReplyError(f"no choices: {resp.get('error', resp)}")
         self.last_usage = resp.get("usage")
+        if not resp.get("choices"):
+            raise NotAnswered(f"no choices: {resp.get('error', resp)}")
         choice = resp["choices"][0]
         content = choice["message"].get("content") or ""
         calls = choice["message"].get("tool_calls") or []
@@ -463,92 +519,143 @@ class OpenAIModel:
         if choice.get("finish_reason") in ("length", "max_tokens"):
             raise ModelReplyError(f"reply cut off at max_tokens {NUM_CTX}")
         if choice.get("finish_reason") in ("content_filter", "refusal"):
-            raise ModelReplyError(f"reply refused: {choice['finish_reason']}")
+            raise ReplyRefused(f"reply refused: {choice['finish_reason']}")
+        if choice["message"].get("refusal"):  # OpenAI's field for a declined request
+            raise ReplyRefused(f"reply refused: {choice['message']['refusal']}")
         if not content.strip():
             raise ModelReplyError("empty reply")
-        return content
+        return _encodable(content)
 
 
-def no_temperature_kwargs(args) -> dict:
-    """OpenAIModel keywords for --no-temperature; empty when the flag is off."""
-    return {"temperature": None} if args.no_temperature else {}
+def read_records(path: str) -> dict[str, dict]:
+    """The records of a results file by task name."""
+    with open(path) as f:
+        return {r["name"]: r for r in map(json.loads, filter(str.strip, f))}
+
+
+def same(record: dict, wanted: dict, path: str) -> None:
+    """Raise when record was asked another way: its replies are to other words.
+
+    A record from before HC-117 names no arm, and its prompt also told the
+    model to use hashtables, so it matches neither.
+    """
+    for field, value in wanted.items():
+        if record.get(field) != value:
+            raise ValueError(f"{path}: {record['name']} has {field} "
+                             f"{record.get(field)}, this run {value}")
+
+
+def first_programs(tasks: list[dict], path: str, wanted: dict, model_name) -> dict[str, dict]:
+    """Each task's record in path cut to its first program, in the arm wanted.
+
+    A record with an error is refused, because its own run is not finished.
+    """
+    records = read_records(path)
+    missing = [t["name"] for t in tasks
+               if not records.get(t["name"], {}).get("attempts")
+               or records[t["name"]].get("error") is not None]
+    if missing:
+        raise ValueError(f"{path} has no finished record for {', '.join(missing)}")
+    for t in tasks:
+        same(records[t["name"]], {"prompt": wanted["prompt"], "model": model_name}, path)
+    return {t["name"]: {"name": t["name"], "model": model_name, **wanted, "error": None,
+                        "attempts": records[t["name"]]["attempts"][:1]} for t in tasks}
 
 
 def run_all(tasks: list[dict], model, out: str, max_repairs: int = 3,
-            resume_from: str | None = None) -> None:
+            resume_from: str | None = None, first_from: str | None = None,
+            with_rules: bool = False, bare: bool = False) -> None:
     """Append one record per task to out, skipping tasks already finished.
 
     resume_from names an earlier results file, which is only read: each task's
     record there is continued up to max_repairs rather than started again.
+    first_from names one too, but only its first program of each task is kept,
+    so this run and that one differ in their repair turns alone (HC-117). It
+    must hold a first program for every task, asked with the same prompt.
 
-    A record with a model error, or a line cut short by a kill, is not
-    finished: resume drops it from out and runs the task again, so out
-    keeps one record per task. out + ".done"
+    A record with a model error or a spending stop is not finished: its paid
+    attempts are kept, and resume carries on from them. A line cut short by a
+    kill is dropped. Either way out keeps one record per task. out + ".done"
     is written only when every task has an error-free record, so a detached
     batch leaves a completion marker that a rate-limited pass cannot fake.
     """
-    kept = []
+    kept = {}
     if os.path.exists(out):
         with open(out) as f:
-            lines = [line for line in f if line.strip()]
-        for line in lines:
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError:  # a kill mid-append
-                continue
-            if record.get("error") is None:
-                kept.append(record)
-        if len(kept) != len(lines):
-            with open(out + ".tmp", "w") as f:
-                f.writelines(json.dumps(r) + "\n" for r in kept)
-            os.replace(out + ".tmp", out)
-    done = {r["name"] for r in kept}
+            for line in f:
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:  # a kill mid-append, or a blank line
+                    continue
+                # An error before the first program leaves nothing to keep.
+                if record.get("error") is None or record["attempts"]:
+                    kept[record["name"]] = record
+
+    def save(record):
+        kept[record["name"]] = record
+        with open(out + ".tmp", "w") as f:
+            f.writelines(json.dumps(r) + "\n" for r in kept.values())
+        os.replace(out + ".tmp", out)
+
+    done = {name for name, r in kept.items() if r.get("error") is None}
+    this_arm = arm(with_rules, bare)
+    for r in kept.values():
+        same(r, this_arm, out)
+        # A run resumed from another model's file keeps that name in its records.
+        if not resume_from:
+            same(r, {"model": getattr(model, "name", None)}, out)
     priors = {}
     if resume_from:
-        with open(resume_from) as f:
-            priors = {r["name"]: r for r in map(json.loads, filter(str.strip, f))}
+        priors = read_records(resume_from)
+        for r in priors.values():
+            same(r, this_arm, resume_from)
+    if first_from:
+        priors = first_programs(tasks, first_from, this_arm, getattr(model, "name", None))
+    priors.update({name: r for name, r in kept.items() if name not in done})
     if os.path.exists(out + ".done"):
         os.unlink(out + ".done")
+    arms = {"with_rules": with_rules, "bare": bare}
     errored = False
     for task in tasks:
         if task["name"] in done:
             continue
-        record = solve_task(task, model, max_repairs=max_repairs,
-                            prior=priors.get(task["name"]))
+        try:
+            record = solve_task(task, model, max_repairs=max_repairs,
+                                prior=priors.get(task["name"]), **arms)
+        except SystemExit as exc:
+            save(exc.record)
+            raise
         errored = errored or record["error"] is not None
-        with open(out, "a") as f:
-            f.write(json.dumps(record) + "\n")
+        save(record)
     if not errored:
         with open(out + ".done", "w") as f:
             f.write(time.strftime("%Y-%m-%dT%H:%M:%S%z") + "\n")
 
 
 def main(argv: list[str] | None = None) -> None:
+    from paper_eval import spend  # spend imports this module
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--model", required=True)
     p.add_argument("--out", required=True)
-    p.add_argument("--api", choices=["ollama", "openai"], default="ollama")
-    p.add_argument("--endpoint", help="default http://127.0.0.1:11434 for ollama")
-    p.add_argument("--key-file", help="API key for --api openai")
-    p.add_argument("--no-temperature", action="store_true",
-                   help="send no temperature field (--api openai only), for a model that refuses one")
     p.add_argument("--max-repairs", type=int, default=3)
     p.add_argument("--limit", type=int, help="first N tasks only")
     p.add_argument("--resume-from", help="earlier results file to continue to --max-repairs")
+    p.add_argument("--rules", action="store_true",
+                   help="put the allowlist and the termination rules in the prompt")
+    p.add_argument("--bare-rejection", action="store_true",
+                   help="tell the model only that its program was not accepted; needs --first-from")
+    p.add_argument("--first-from", help="results file whose first programs this run repairs")
+    spend.add_model_args(p)
     args = p.parse_args(argv)
-    if args.api == "openai":
-        if not (args.endpoint and args.key_file):
-            p.error("--api openai needs --endpoint and --key-file")
-        with open(args.key_file) as f:
-            model = OpenAIModel(args.model, f.read().strip(), args.endpoint,
-                                **no_temperature_kwargs(args))
-    else:
-        if args.no_temperature:
-            p.error("--no-temperature needs --api openai")
-        model = OllamaModel(args.model, args.endpoint or "http://127.0.0.1:11434")
+    if args.bare_rejection != bool(args.first_from):
+        p.error("--bare-rejection and --first-from go together")
+    if args.first_from and args.resume_from:
+        p.error("--first-from and --resume-from both name the programs to start from")
+    model = spend.model_from_args(p, args)
     tasks = load_tasks()[: args.limit]
     run_all(tasks, model, args.out, max_repairs=args.max_repairs,
-            resume_from=args.resume_from)
+            resume_from=args.resume_from, first_from=args.first_from,
+            with_rules=args.rules, bare=args.bare_rejection)
 
 
 if __name__ == "__main__":

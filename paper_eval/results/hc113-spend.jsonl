@@ -1258,3 +1258,7 @@
 {"at": "2026-12-29T06:24:03+1100", "model": "claude-opus-5-5", "cell": "hc119-bare", "tokens_in": 4601, "tokens_out": 3131, "usd": 0.081024, "estimated": false, "error": null}
 {"at": "2026-12-29T06:24:36+1100", "model": "claude-opus-5-5", "cell": "hc119-bare", "tokens_in": 7207, "tokens_out": 4370, "usd": 0.116228, "estimated": false, "error": null}
 {"at": "2026-12-29T06:24:42+1100", "model": "claude-opus-5-5", "cell": "hc119-bare", "tokens_in": 560, "tokens_out": 451, "usd": 0.01126, "estimated": false, "error": null}
+{"at": "2026-12-29T06:53:10+1100", "model": "qwen/qwen3.5-27b", "cell": "hc120-tier-b-rerun", "tokens_in": 3293, "tokens_out": 266, "usd": 0.00046620599999999993, "estimated": false, "error": null}
+{"at": "2026-12-29T06:53:26+1100", "model": "qwen/qwen3.5-27b", "cell": "hc120-tier-b-rerun", "tokens_in": 3607, "tokens_out": 1047, "usd": 0.0010305380000000001, "estimated": false, "error": null}
+{"at": "2026-12-29T06:53:34+1100", "model": "qwen/qwen3.5-27b", "cell": "hc120-tier-b-rerun", "tokens_in": 4287, "tokens_out": 411, "usd": 0.0006514499999999999, "estimated": false, "error": null}
+{"at": "2026-12-29T06:53:38+1100", "model": "qwen/qwen3.5-27b", "cell": "hc120-tier-b-rerun", "tokens_in": 4575, "tokens_out": 64, "usd": 0.000437482, "estimated": false, "error": null}

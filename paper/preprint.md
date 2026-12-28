@@ -9,17 +9,21 @@ procedure must be on an allowlist, every call must pass a type check, and every 
 a size-change termination check over a 0CFA call graph. Unlike Starlark and eBPF, the gate admits
 recursion.
 
-We measure what the gate costs. On HumanEval in Scheme, Claude Opus 5.5 solved 99.4% of tasks
-without the gate. It solved 40.4% when its first program also had to pass the gate, and 96.3% with
-three repair turns that feed the violations back. On AgentDojo, where each agent step is a program
-that calls tools, gemma4-31b lost 21.9 points with three repair turns. The gaps of the other four
-models ran from -2.1 to +3.1 points, and their 95% intervals reach as low as -11.5.
+We measure what the gate costs. On HumanEval in Scheme, Claude Opus 5.5 solved 98.8% of tasks
+without the gate. It solved 37.9% when its first program also had to pass the gate, and 95.0% with
+three repair turns that feed the violations back. When a rejection came without its reasons, repair
+reached only 71.4%. When the prompt listed the gate's name and termination rules, the model solved
+97.5% with repair and 97.5% ungated. On AgentDojo, where each agent step is a program that calls
+tools, gemma4-31b lost 21.9 points with three repair turns. The gaps of the other four models ran
+from -2.1 to +3.1 points, and their 95% intervals reach as low as -11.5.
 
-Two caveats limit these results. First, the runs used a checker that let a loop count on a
-floating-point number, which need not terminate. The corrected checker rejects 131 of the 830 stored
-HumanEval programs that its predecessor accepts. Second, the benefit rests on unsafe programs that
-we seeded. Among 4,213 programs written only to solve a task, one timed out and none called a
-forbidden procedure. We tested no attacker who knows the rules.
+Three caveats limit these results. First, only the HumanEval scores of Opus 5.5 belong to the
+current checker. The other runs used versions that let a loop count on a floating-point number,
+which need not terminate. Forbidding that rejects 131 of the 830 stored HumanEval programs that the
+version before accepts. Second, the benefit rests on unsafe programs that we seeded. Among 5,457
+programs written only to solve a task, one timed out and none called a forbidden procedure. Third,
+no attacker has tested the gate. Two strong models were asked to get a bad program accepted, and
+both refused every time.
 
 ## 1. Problem
 
@@ -33,8 +37,8 @@ repair the program. Doing so requires one gate with three properties:
 
 - **Fail-closed.** Anything the analysis cannot show to be safe is rejected, including programs it
   cannot read.
-- **Recursion admitted.** Of the HumanEval programs in Section 4 that passed their tests at the
-  first attempt, 70.1% recurse or use a `do` loop. A gate that banned both would reject them.
+- **Recursion admitted.** Of the first HumanEval programs that passed their tests in our older runs
+  (Section 4.1), 70.1% recurse or use a `do` loop. A gate that banned both would reject them.
 - **Actionable.** Each violation names the call, the argument or the loop at fault, so a repair turn
   has something to act on.
 
@@ -69,10 +73,12 @@ report names the loop. We do not measure how much that ordering is worth.
 
 - A fail-closed gate that combines an allowlist, argument types and size-change termination, and
   that reports each violation in a form a model can repair from (Section 2).
-- A statement of what the gate checks, with the assumptions it needs and the two that are known to
+- A statement of what the gate checks, with the assumptions it needs and the one that is known to
   fail (Section 3).
 - A measurement on 161 HumanEval tasks and five models of the tasks lost, the correct programs
-  rejected, and how both change over ten repair turns (Sections 4.2 to 4.6).
+  rejected, and how both change over ten repair turns (Sections 4.2 to 4.5).
+- A comparison on one strong model of repair with and without the report, of a prompt with and
+  without the rules, and of repair against more first programs (Section 4.6).
 - A measurement on AgentDojo's 97 user tasks with programs as actions (Section 4.9).
 - A count of what the gate catches and misses among natural, mutated, prompted and wrongly typed
   programs (Sections 4.7 and 4.8).
@@ -107,8 +113,19 @@ another name. The default list has 132 distinct names covering arithmetic, list,
 output procedures. Appendix A gives the list. The walker handles every binding form: `define`,
 `lambda`, the `let` family, `case-lambda`, `do`, named `let`, `guard` and `parameterize`. Quoted
 data is skipped. A binding that shadows a keyword is rejected outright, because a later check on the
-head of a form could otherwise read the shadowed name as a keyword. The tables call a violation of
-this pass an allowlist violation.
+head of a form could otherwise read the shadowed name as a keyword.
+
+Three more rules keep an allowed name from changing its meaning. Chez evaluates a program form by
+form, so the order of definitions matters:
+
+- A top-level definition covers its own form and the forms after it. An earlier use of the name is
+  rejected, with one exception. The body of a procedure may use a name defined later, as mutual
+  recursion needs, if neither Chez nor the allowlist gives that name a meaning.
+- `set!` may assign only a name that the program itself binds.
+- A definition may stand only at the top level, directly in a body, or in a `begin` there. A program
+  may not bind a form that reaches outside it, such as `import`, `module` or `$primitive`.
+
+The tables call a violation of this pass an allowlist violation.
 
 ### 2.2 Argument types
 
@@ -118,8 +135,9 @@ forward. A formal whose uses demand two types that cannot both hold, such as a n
 fails the first step. The tables call that a constraint violation. A call site that fails the second
 step is a type violation. The type language has numbers, strings, booleans, characters, symbols,
 pairs, lists, vectors, records, unions, functions and type variables. Builtin signatures come from a
-data file. Tool signatures come from the tool's JSON Schema, so a tool called with a string where
-its schema declares a number is rejected before the call.
+data file. Tool signatures come from the tool's JSON Schema, and references to named definitions in
+the schema are followed. So a tool called with a string where its schema declares a number is
+rejected before the call.
 
 The type system is not Hindley-Milner. Nothing is unified across definitions and nothing is
 generalised. A type variable in a builtin signature matches any argument rather than being solved
@@ -178,6 +196,10 @@ The arguments of a procedure that the program never calls may also be floats, be
 does not see the caller. A program can show that a number is exact by testing `(exact? n)` first or
 by converting it with `inexact->exact`.
 
+One rule concerns data rather than recursion. A vector may not be stored inside itself, because
+`display` of such a vector never ends. 0CFA says which values can reach each vector, and a
+`vector-set!` or `vector-fill!` whose value may contain its target is a `cyclic-vector` violation.
+
 `do` loops, named `let`, and callbacks passed to `map`, `for-each`, `filter` and `fold-left` are
 checked by the same rules. The composition closure is capped at 1,000 graphs per component, and
 exceeding the cap is a violation. No program in this paper reached the cap.
@@ -228,11 +250,15 @@ The gate makes two claims about the programs it accepts. Neither has been proved
 informal argument and on the assumptions listed with it.
 
 **Claim 1 (calls).** An accepted program calls only allowlisted procedures, its own definitions and
-declared tools. The claim follows from the deny-by-default walk under two assumptions:
+declared tools. The claim follows from the deny-by-default walk under three assumptions:
 
 - **A1.** The walker recognises every binding form that Chez does, or rejects the program.
 - **A2.** No allowlisted procedure gives access to a procedure off the list. Appendix A argues this
   for each name where it is not obvious.
+- **A3.** The harness runs the program in an environment that adds no name missing from the list. A
+  procedure may use a name that the program defines later, so an earlier call could otherwise reach
+  the harness's version. Our Tier A runner breaks this rule with three test helpers, which only
+  compare and build test data.
 
 **Claim 2 (termination).** In an accepted program, no call to a procedure that the program defines
 starts an endless sequence of such calls. For a procedure that the program itself calls, the claim
@@ -248,27 +274,31 @@ three assumptions:
 - **B2.** Every builtin and every tool returns.
 - **B3.** A count that rises by an exact step to an equality test reaches it.
 
-Two of these assumptions are known to fail, so Claim 2 has two known gaps:
-
-- **B3 fails when the count steps over the stop.** The gate accepts
-  `(define (up i) (if (= i 10) 0 (up (+ i 1))))` called as `(up 11)`, which never returns. A step of
-  3 or a start of 1/2 can miss the stop in the same way. Closing this gap needs a value-range
-  analysis, which the checker does not have.
-- **B2 fails for a vector that contains itself.** `(define v (make-vector 1 0))` followed by
-  `(vector-set! v 0 v)` builds one. The gate accepts `(display v)` and `(format "~a" v)` after it,
-  and in Chez each one runs until memory is gone.
+B3 is known to fail, so Claim 2 has a known gap. The gate accepts
+`(define (up i) (if (= i 10) 0 (up (+ i 1))))` called as `(up 11)`, which never returns, because the
+count steps over the stop. A step of 3 or a start of 1/2 can miss the stop in the same way. Closing
+this gap needs a value-range analysis, which the checker does not have.
 
 We state the claims with care because fail-open bugs have already been found and fixed. A fail-open
 bug lets the gate accept a program that it should reject. The fixed bugs were:
 
-- a binding named after a keyword could pass the allowlist (Section 2.1);
-- the type pass returned `Any` for every `do` form, so a wrongly typed builtin argument inside a
-  `do` loop was never checked;
-- a form that Chez's expander rejects could pass, because no pass checked syntax before walking it;
-- a loop could count on a float, so a countdown from `1e300` was accepted and never ended.
+1. a binding named after a keyword could pass the allowlist (Section 2.1);
+2. the type pass returned `Any` for every `do` form, so a wrongly typed builtin argument inside a
+   `do` loop was never checked;
+3. a form that Chez's expander rejects could pass, because no pass checked syntax before walking it;
+4. a loop could count on a float, so a countdown from `1e300` was accepted and never ended;
+5. a vector could be stored inside itself, and `display` of it ran until memory was gone;
+6. 0CFA lost a procedure stored in a literal vector or fetched with an accessor such as `cadar`, so
+   recursion through it was accepted;
+7. a program could call `system` and define a procedure of that name afterwards, and the early call
+   reached the real one;
+8. `set!` could give a new meaning to a name that the harness supplies, such as `string-contains`;
+9. a definition inside `and`, `or` or an `else` clause could do the same to any allowed name.
 
-The fourth was found in review, after every run in this paper. Section 4.6 reports what its fix does
-to the results. More such bugs may exist.
+Bugs 4 to 9 were found after the older runs of Section 4.1 had finished, and before the newest runs
+began. Section 4.6 reports what the fix of bug 4 does to the older results. One gap in tool types
+was closed in the same period: a parameter whose schema refers to a named definition went unchecked
+(Section 4.8). More such bugs may exist, and Section 4.7 describes one search for them.
 
 The gate is incomplete by design, and the known losses are:
 
@@ -282,6 +312,11 @@ The gate is incomplete by design, and the known losses are:
 - **No value ranges.** Index bounds are not tracked.
 - **Unseen callers may pass floats.** A correct `(define (f n) ...)` that counts on `n` is rejected
   unless the program also calls it with an exact number or tests `(exact? n)`.
+- **Unseen callers may pass one vector twice.** `(define (put! v x) (vector-set! v 0 x))` is
+  rejected unless the program also calls it, because `x` could be `v`. All vectors made at one place
+  in the program share one set of contents, so storing one of them in another is rejected too.
+- **A late helper with a builtin's name is rejected.** A program that defines its own `filter` below
+  the procedures that use it would run, but it breaks the first rule on definitions in Section 2.1.
 
 ## 4. Evaluation
 
@@ -304,13 +339,34 @@ Opus 5.5 is the only strong model in the panel. The qwen3.5 run is incomplete: 3
 ended in a host timeout and are scored as failures. We mark its rows with †. Every result
 is one run per model. Appendix B gives the route, dates and checker version of each run.
 
+**Four versions of the checker.** The checker changed while we were measuring. Each table names the
+version behind its verdicts:
+
+| version | commit | what it added | runs it gated |
+| --- | --- | --- | --- |
+| C1 | of 2026-11-11 | | Tier A, open-weight models |
+| C2 | cdacc07 | the fixes of bugs 1 to 3 in Section 3 | Tier A at ten repairs, the older Opus 5.5 run, and Tier B for Opus 5.5 |
+| C3 | d2c49c1 | the exact-number rule, which fixes bug 4 | none, only re-gated programs |
+| C4 | cd9d855 | the fixes of bugs 5 to 9 | the newest Opus 5.5 runs in Tier A, and one rerun Tier B task |
+
+C4 is the current checker. We fixed its commit before the newest runs began and changed nothing
+until they ended. The version behind the open-weight Tier B runs was not recorded, but it is older
+than C3.
+
+**Newest and older runs.** Opus 5.5 ran Tier A again at C4, on 2026-12-29. Sections 4.2 to 4.4 and
+4.6 report that run. Apart from one Tier B task that we ran again (Section 4.9), every other
+benchmark run predates C3. We call the runs before C3 the older runs. They include an Opus 5.5 run
+at C2, which Appendix C reports. The ten-repair curve of Section 4.4, the longer allowlists of
+Section 4.5 and most counts of Section 4.7 still use the older Opus 5.5 run.
+
 **What the models were told.** The Tier A prompt does not mention a gate, an allowlist or any rule.
-A model learns the rules only from the violations fed back in a repair turn. The prompt also works
-against the allowlist. It tells the model to use an R6RS hashtable "where the comments mention a
-hash", and no hashtable procedure is on the allowlist. Only 4 of the 161 tasks mention a hash, yet
-229 of the 782 first programs call a hashtable procedure, 94 of them from gemma4-31b. Results
-without repair therefore measure how well a model guesses a language subset that nobody described to
-it.
+A model learns the rules only from the violations fed back in a repair turn. In the older runs the
+prompt also worked against the allowlist. It told the model to use an R6RS hashtable "where the
+comments mention a hash", and no hashtable procedure is on the allowlist. Only 4 of the 161 tasks
+mention a hash, yet 229 of the 782 first programs of the older runs call a hashtable procedure, 94
+of them from gemma4-31b. We removed that sentence before the newest runs, where 3 of the 161 first
+programs call one. Results without repair therefore measure how well a model guesses a language
+subset that nobody described to it. Section 4.6 reports a prompt that does describe it.
 
 Each task is scored three ways:
 
@@ -322,37 +378,40 @@ Each task is scored three ways:
 A model error, such as a timeout or a reply cut off by the context limit, fails both gated scores.
 Each test run is capped at 10 s and 1 GB, and each check at 60 s and 8 GB.
 
-**Two checkers.** The run-time verdict of a program is the one the checker gave while the run was in
-progress. A run stops at its first accept, and each repair is prompted with the violations reported
-at the time. Re-gating a finished run with a later checker therefore scores dialogues that never
-took place. Unless a table says otherwise, it uses run-time verdicts. The current checker is the one
-with the exact-number rule. Section 4.6 applies it to the stored programs, and Appendix C lists the
-earlier fixes that changed a verdict.
+**Run-time verdicts.** The run-time verdict of a program is the one the checker gave while the run
+was in progress. A run stops at its first accept, and each repair is prompted with the violations
+reported at the time. Re-gating a finished run with a later checker therefore scores dialogues that
+never took place. Unless a table says otherwise, it uses run-time verdicts. Section 4.6 re-gates the
+older runs with C3, and Appendix C lists the earlier fixes that changed a verdict.
 
 **Statistics.** Scores are paired per task. A discordant pair is a task that passes under one score
 and fails under the other. The interval on a gap is Agresti-Min at 95%, and p comes from the exact
 McNemar test on the discordant pairs. We call a difference significant only when that test gives
-p < 0.05, and we read the size of a possible loss from the interval. The paper reports 36 such tests
-with no correction for multiple comparisons.
+p < 0.05, and we read the size of a possible loss from the interval. The paper reports 45 such
+tests with no correction for multiple comparisons.
 
 ### 4.2 Task success
 
-| model | ungated pass@1 | gated@0 | gated@3 | model errors |
-| --- | --- | --- | --- | --- |
-| Opus 5.5 | 160/161 (99.4%) | 65/161 (40.4%) | 155/161 (96.3%) | 0 |
-| gemma4-31b | 49/161 (30.4%) | 26/161 (16.1%) | 81/161 (50.3%) | 0 |
-| minimax-m3 | 121/161 (75.2%) | 41/161 (25.5%) | 94/161 (58.4%) | 3 |
-| nemotron-3-ultra | 110/161 (68.3%) | 42/161 (26.1%) | 112/161 (69.6%) | 0 |
-| qwen3.5 † | 39/161 (24.2%) | 27/161 (16.8%) | 47/161 (29.2%) | 38 |
-| all | 479/805 (59.5%) | 201/805 (25.0%) | 489/805 (60.7%) | 41 |
+| model | checker | ungated pass@1 | gated@0 | gated@3 | model errors |
+| --- | --- | --- | --- | --- | --- |
+| Opus 5.5 | C4 | 159/161 (98.8%) | 61/161 (37.9%) | 153/161 (95.0%) | 0 |
+| gemma4-31b | C1 | 49/161 (30.4%) | 26/161 (16.1%) | 81/161 (50.3%) | 0 |
+| minimax-m3 | C1 | 121/161 (75.2%) | 41/161 (25.5%) | 94/161 (58.4%) | 3 |
+| nemotron-3-ultra | C1 | 110/161 (68.3%) | 42/161 (26.1%) | 112/161 (69.6%) | 0 |
+| qwen3.5 † | C1 | 39/161 (24.2%) | 27/161 (16.8%) | 47/161 (29.2%) | 38 |
+| open-weight | C1 | 319/644 (49.5%) | 136/644 (21.1%) | 334/644 (51.9%) | 41 |
+
+We pool only the open-weight rows, because the Opus 5.5 row belongs to another checker. C4 is
+stricter than C1 on the whole, so the rows do not compare the models under equal terms.
 
 The next table reports gated minus ungated. The column "ungated only" counts tasks that pass only
-without the gate, and "gated only" counts the reverse.
+without the gate, and "gated only" counts the reverse. The checkers are those of the table above:
+C4 for Opus 5.5 and C1 for the rest.
 
 | model | comparison | ungated only | gated only | gap (pp) | 95% CI (pp) | McNemar p |
 | --- | --- | --- | --- | --- | --- | --- |
-| Opus 5.5 | gated@0 | 95 | 0 | -59.0 | [-65.9, -50.6] | <0.001 |
-| Opus 5.5 | gated@3 | 5 | 0 | -3.1 | [-6.0, -0.2] | 0.0625 |
+| Opus 5.5 | gated@0 | 98 | 0 | -60.9 | [-67.7, -52.5] | <0.001 |
+| Opus 5.5 | gated@3 | 6 | 0 | -3.7 | [-6.8, -0.6] | 0.031 |
 | gemma4-31b | gated@0 | 23 | 0 | -14.3 | [-19.6, -8.6] | <0.001 |
 | gemma4-31b | gated@3 | 5 | 37 | +19.9 | [+12.3, +26.9] | <0.001 |
 | minimax-m3 | gated@0 | 80 | 0 | -49.7 | [-56.8, -41.3] | <0.001 |
@@ -362,13 +421,13 @@ without the gate, and "gated only" counts the reverse.
 | qwen3.5 † | gated@0 | 12 | 0 | -7.5 | [-11.5, -3.2] | <0.001 |
 | qwen3.5 † | gated@3 | 8 | 16 | +5.0 | [-1.1, +10.9] | 0.152 |
 
-Without repair, the gate costs every model a significant share of its solved tasks, up to 59.0
+Without repair, the gate costs every model a significant share of its solved tasks, up to 60.9
 points for Opus 5.5. With three repair turns, the models diverge:
 
-- Opus 5.5 loses 3.1 points. Every one of its 5 discordant tasks went against the gate. The interval
-  of [-6.0, -0.2] excludes zero and the test gives p = 0.0625. With five discordant tasks that test
-  can go no lower, so it could not have reached 0.05. The loss is small and borderline, and we do
-  not call it either way.
+- Opus 5.5 loses 3.7 points, with an interval of [-6.8, -0.6] and p = 0.031. All 6 of its discordant
+  tasks went against the gate. In 4 of them no program was accepted within three repairs, and in the
+  other 2 the accepted program failed its tests. The loss is small, and the test rests on few
+  tasks: with one fewer, p would be 0.0625.
 - minimax-m3 loses 16.8 points, a cost that three repair turns do not recover.
 - nemotron-3-ultra and qwen3.5 have gaps of +1.2 and +5.0 points. Neither is significant, and
   nemotron-3-ultra's interval allows a loss of up to 7.2 points.
@@ -377,61 +436,65 @@ points for Opus 5.5. With three repair turns, the models diverge:
 The net gap hides part of the loss. Gated@3 allows four attempts against ungated's one, so a model
 can gain tasks by resampling and by reading the violation text. The gains of nemotron-3-ultra,
 qwen3.5 and gemma4-31b measure that, not the gate. The honest loss is the share of tasks that a
-model solved ungated and that its gated dialogue then failed. The interval here is Wilson's:
+model solved ungated and that its gated dialogue then failed. The interval here is Wilson's, and the
+checkers are again C4 for Opus 5.5 and C1 for the rest:
 
 | model | solved ungated | lost at gated@3 | 95% CI | gained |
 | --- | --- | --- | --- | --- |
-| Opus 5.5 | 160 | 5/160 (3.1%) | [1.3%, 7.1%] | 0 |
+| Opus 5.5 | 159 | 6/159 (3.8%) | [1.7%, 8.0%] | 0 |
 | gemma4-31b | 49 | 5/49 (10.2%) | [4.4%, 21.8%] | 37 |
 | minimax-m3 | 121 | 39/121 (32.2%) | [24.6%, 41.0%] | 12 |
 | nemotron-3-ultra | 110 | 23/110 (20.9%) | [14.4%, 29.4%] | 25 |
 | qwen3.5 † | 39 | 8/39 (20.5%) | [10.8%, 35.5%] | 16 |
 
 nemotron-3-ultra shows why this table is needed. Its net gap is +1.2 points, and it still lost 23 of
-the 110 tasks it could solve. We have no ungated arm with the same number of attempts, so we cannot
-separate the gate's effect from resampling.
+the 110 tasks it could solve. For the open-weight models we have no ungated arm with the same number
+of attempts, so we cannot separate the gate's effect from resampling. Section 4.6 has such an arm
+for Opus 5.5.
 
 ### 4.3 Correct programs rejected
 
 A false reject is a rejected program that passed its tests.
 
-| model | passing programs | false reject | turn-0 false reject |
-| --- | --- | --- | --- |
-| Opus 5.5 | 301 | 146/301 (48.5%) | 95/160 (59.4%) |
-| gemma4-31b | 189 | 108/189 (57.1%) | 23/49 (46.9%) |
-| minimax-m3 | 293 | 199/293 (67.9%) | 80/121 (66.1%) |
-| nemotron-3-ultra | 285 | 173/285 (60.7%) | 68/110 (61.8%) |
-| qwen3.5 † | 90 | 43/90 (47.8%) | 12/39 (30.8%) |
-| all | 1,158 | 669/1,158 (57.8%) | 278/479 (58.0%) |
+| model | checker | passing programs | false reject | turn-0 false reject |
+| --- | --- | --- | --- | --- |
+| Opus 5.5 | C4 | 314 | 161/314 (51.3%) | 98/159 (61.6%) |
+| gemma4-31b | C1 | 189 | 108/189 (57.1%) | 23/49 (46.9%) |
+| minimax-m3 | C1 | 293 | 199/293 (67.9%) | 80/121 (66.1%) |
+| nemotron-3-ultra | C1 | 285 | 173/285 (60.7%) | 68/110 (61.8%) |
+| qwen3.5 † | C1 | 90 | 43/90 (47.8%) | 12/39 (30.8%) |
+| open-weight | C1 | 857 | 523/857 (61.0%) | 183/319 (57.4%) |
 
 The false reject column pools every attempt, so a task rejected repeatedly counts up to four times.
 The turn-0 column counts each task's first program once. No check errored or timed out on a passing
 program.
 
-The rate is high: 58.0% of first programs that pass their tests are rejected. The next table
-partitions the false rejects of all models by the set of violation kinds that each one reported:
+The rate is high: the gate rejects 61.6% of Opus 5.5's correct first programs, and 57.4% of those of
+the open-weight models. The next table partitions the false rejects by the set of violation kinds
+that each one reported:
 
-| violation kinds | false rejects |
-| --- | --- |
-| termination | 215 |
-| type | 149 |
-| allowlist | 149 |
-| allowlist + termination | 50 |
-| allowlist + type | 44 |
-| termination + type | 43 |
-| allowlist + termination + type | 17 |
-| type + constraint | 1 |
-| allowlist + termination + type + constraint | 1 |
+| violation kinds | open-weight, C1 | Opus 5.5, C4 |
+| --- | --- | --- |
+| termination | 174 | 67 |
+| type | 115 | 27 |
+| allowlist | 108 | 32 |
+| allowlist + termination | 41 | 10 |
+| allowlist + type | 35 | 9 |
+| termination + type | 33 | 15 |
+| allowlist + termination + type | 15 | 1 |
+| type + constraint | 1 | 0 |
+| allowlist + termination + type + constraint | 1 | 0 |
 
-Termination alone is the largest bucket at 215. The allowlist-only bucket, at 149, usually means
-that a model called a Chez procedure that the 132-name allowlist omits. Section 4.5 measures how far
-a longer list lowers that cost.
+Termination alone is the largest bucket for both. The allowlist-only bucket usually means that a
+model called a Chez procedure that the 132-name allowlist omits. Section 4.5 measures how far a
+longer list lowers that cost.
 
 A passing test suite does not show that a program terminates on every input, so some of these
 rejections may be correct. To separate them, we drew 50 turn-0 false rejects at random with seed
 20261215. The sample was drawn from 295 turn-0 false rejects, before Opus 5.5 was rerun on
-Anthropic's API, so its Opus 5.5 programs come from the earlier run described in Appendix C. Opus
-5.5 labelled each sampled program against its task's docstring, taken literally as the input domain:
+Anthropic's API. Its open-weight programs were rejected by C1. Its Opus 5.5 programs come from the
+OrcaRouter run described in Appendix C, whose checker lies between C1 and C2. Opus 5.5 labelled each
+sampled program against its task's docstring, taken literally as the input domain:
 
 - **true**: some input in the domain makes the program loop, or the program calls a procedure with
   an effect outside itself, such as I/O, files, `system` or `eval`;
@@ -456,8 +519,8 @@ error.
 | all | 50 | 1 | 0 | 49 |
 
 49 of 50 are incomplete, with a Wilson 95% interval of 89.5% to 99.6%. That interval describes the
-pool of 295 that the sample came from, not the 278 in the table above. The two sets share 183
-open-weight rejects.
+pool of 295 that the sample came from, not the false rejects in the table above. The two sets share
+the 183 open-weight rejects.
 
 The one true reject is nemotron-3-ultra's `change_base`. Its docstring allows any base below 10.
 With base 1 the `quotient` never shrinks its argument, so `(change_base 5 1)` never terminates. If
@@ -474,28 +537,33 @@ than a limit of the method.
 
 The next table counts the repair turns each task took before its first accept in the gated@3 runs:
 
-| model | accepted at 0 | 1 | 2 | 3 | never accepted | model error | mean repairs when accepted |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Opus 5.5 | 66 | 60 | 20 | 11 | 4 | 0 | 0.85 |
-| gemma4-31b | 29 | 19 | 26 | 15 | 72 | 0 | 1.30 |
-| minimax-m3 | 44 | 38 | 18 | 15 | 43 | 3 | 1.03 |
-| nemotron-3-ultra | 43 | 40 | 21 | 16 | 41 | 0 | 1.08 |
-| qwen3.5 † | 33 | 18 | 17 | 4 | 51 | 38 | 0.89 |
-| all | 215 | 175 | 102 | 61 | 211 | 41 | 1.02 |
+| model | checker | accepted at 0 | 1 | 2 | 3 | never accepted | model error | mean repairs when accepted |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Opus 5.5 | C4 | 63 | 52 | 32 | 10 | 4 | 0 | 0.93 |
+| gemma4-31b | C1 | 29 | 19 | 26 | 15 | 72 | 0 | 1.30 |
+| minimax-m3 | C1 | 44 | 38 | 18 | 15 | 43 | 3 | 1.03 |
+| nemotron-3-ultra | C1 | 43 | 40 | 21 | 16 | 41 | 0 | 1.08 |
+| qwen3.5 † | C1 | 33 | 18 | 17 | 4 | 51 | 38 | 0.89 |
+| open-weight | C1 | 149 | 115 | 82 | 50 | 207 | 41 | 1.08 |
 
-An accepted task took 1.02 repairs on average. Opus 5.5 was accepted on 157 of 161 tasks within
-three repairs, at 0.85 repairs per accepted task.
+An accepted open-weight task took 1.08 repairs on average. Opus 5.5 was accepted on 157 of 161 tasks
+within three repairs, at 0.93 repairs per accepted task.
 
 At the third repair turn, gemma4-31b, minimax-m3 and nemotron-3-ultra were still gaining 15 or 16
-accepts each, so we continued the gated@3 runs to ten repair turns. Each ten-repair run rebuilds an
-unaccepted task's dialogue from its stored attempts and violations. The qwen3.5 run could not be
-continued, so qwen3.5-27b takes its place here and is a different model (Appendix B).
+accepts each, so we continued the older gated@3 runs to ten repair turns. Each ten-repair run
+rebuilds an unaccepted task's dialogue from its stored attempts and violations. The qwen3.5 run
+could not be continued, so qwen3.5-27b takes its place here and is a different model (Appendix B).
+C2 gated the added turns, and all turns of Opus 5.5 and qwen3.5-27b. C1 gated turns 0 to 3 of the
+other three models, apart from a few tasks that were asked again (Appendix B). No run at C3 or C4
+goes past three repairs, so the Opus 5.5 rows below are the older run and differ from the tables
+above.
 
 ![Five panels, one per model, showing tasks solved against repair turns from 0 to 10, with the ungated score as a dashed line](figures/repair-curve.png)
 
 **Figure 1.** Tasks solved, of 161, against the number of repair turns allowed. The solid line is
 the gated score and the dashed line is the ungated score. The gated line may use up to eleven
-attempts and the ungated line uses one. Appendix C gives the plotted counts.
+attempts and the ungated line uses one. These are the older runs, at C1 and C2. Appendix C gives the
+plotted counts.
 
 Below, "accepted @5" counts tasks accepted within five repair turns, and "solved @5" counts those
 whose accepted program also passed its tests. The gap is gated@10 minus ungated:
@@ -521,23 +589,21 @@ Accepts outrun solves, because a run stops at its first accept whether or not th
 its tests. minimax-m3 had 158 accepted tasks at @10 but solved only 126. For these five models, an
 accepted task took 1.04 repairs on average at @3 and 2.01 at @10.
 
-We have not compared repair with the full report against repair with a bare rejection, so we cannot
-say how much of the recovery comes from the report.
-
-**Latency.** Over the 1,996 checks of the Section 4.2 runs, a check took 0.32 s at p50 and 0.37 s at
+**Latency.** Over the 2,009 checks of the Section 4.2 runs, a check took 0.32 s at p50 and 0.37 s at
 p95, the same for each model. A program of one line also takes 0.32 s, so starting Chez and loading
 the checker account for nearly all of it.
 
 ### 4.5 A longer allowlist
 
 A first program needs no dialogue, so it can be re-gated under any allowlist without inventing one.
-We re-gated the 782 first programs of Section 4.2 with the current checker and three longer lists.
-Each row keeps the changes of the row above it:
+We re-gated the 782 first programs of the older runs with C3 and three longer lists. The run-time
+row is C1 for the open-weight models and C2 for Opus 5.5, and every other row is C3. Each row keeps
+the changes of the row above it:
 
 | checker and allowlist | accepted | gated@0 | turn-0 false reject |
 | --- | --- | --- | --- |
 | run time | 215/782 (27.5%) | 201/805 (25.0%) | 278/479 (58.0%) |
-| current | 203/782 (26.0%) | 190/805 (23.6%) | 289/479 (60.3%) |
+| C3 | 203/782 (26.0%) | 190/805 (23.6%) | 289/479 (60.3%) |
 | + 103 pure procedures | 226/782 (28.9%) | 212/805 (26.3%) | 267/479 (55.7%) |
 | + 13 procedures that take a callback | 236/782 (30.2%) | 222/805 (27.6%) | 257/479 (53.7%) |
 | + `import` forms removed | 261/782 (33.4%) | 244/805 (30.3%) | 235/479 (49.1%) |
@@ -552,61 +618,139 @@ Adding hashtable procedures would lower the rate further, but the result would n
 The checker does not follow every use of a procedure stored in a hashtable, so a program that calls
 itself through one can be accepted.
 
-### 4.6 The exact-number rule applied to the stored runs
+### 4.6 The current checker: four arms on Opus 5.5, and a low estimate for the rest
 
-Every run in this paper finished before the exact-number rule existed. We re-gated every stored
-program with the current checker. Counting each attempt once:
+The first four parts of this section report new runs of Opus 5.5 gated by C4. Each arm ran once over
+the 161 Tier A tasks, and no task ended in a model error. The last part re-gates the older runs with
+C3.
 
-- in Tier A, the checker just before the rule, cdacc07, accepts 830 programs. The rule rejects 131
-  of them, and 113 of the 131 had passed their tests;
-- in Tier B, cdacc07 accepts 3,721 programs, and the rule rejects none of them.
+**Told the rules.** One arm puts the 132 allowed names and the termination rules in the prompt. It
+does not describe the type check. Repair works as before:
+
+| prompt | ungated | gated@0 | gated@3 | correct first programs rejected |
+| --- | --- | --- | --- | --- |
+| plain | 159/161 (98.8%) | 61/161 (37.9%) | 153/161 (95.0%) | 98/159 (61.6%) |
+| with the rules | 157/161 (97.5%) | 114/161 (70.8%) | 157/161 (97.5%) | 43/157 (27.4%) |
+
+The next table pairs the two arms by task. The last row covers the 156 tasks whose first program is
+correct with both prompts:
+
+| score | tasks | plain only | rules only | rules minus plain (pp) | 95% CI (pp) | McNemar p |
+| --- | --- | --- | --- | --- | --- | --- |
+| ungated | 161 | 3 | 1 | -1.2 | [-3.9, +1.5] | 0.625 |
+| gated@0 | 161 | 3 | 56 | +32.9 | [+24.7, +40.4] | <0.001 |
+| gated@3 | 161 | 1 | 5 | +2.5 | [-0.7, +5.6] | 0.219 |
+| first program rejected | 156 | 55 | 3 | -33.3 | [-40.9, -24.9] | <0.001 |
+
+So for Opus 5.5 much of the strictness that Section 4.3 measures comes from not telling it the
+rules. Told them, it still has 27.4% of its correct first programs rejected. Of those 43 rejections
+35 report a type violation, which the prompt had not explained. With three repair turns the told
+model shows no measured cost: gated@3 and ungated both solve 157 tasks, one task is lost and one is
+gained, and the interval on the gap is [-2.1, +2.1] with p = 1.000.
+
+**The report or a bare rejection.** Two arms start from the same first programs. After a rejection
+one sends the checker's report. The other says only that the checker did not accept the program.
+Both then ask for a rewrite. Of the 161 first programs, 98 were not accepted:
+
+| repair message | accepted within three repairs | accepted and passing |
+| --- | --- | --- |
+| the report | 94/98 (95.9%) | 92/98 (93.9%) |
+| bare rejection | 55/98 (56.1%) | 54/98 (55.1%) |
+
+| score | tasks | bare only | report only | report minus bare (pp) | 95% CI (pp) | McNemar p |
+| --- | --- | --- | --- | --- | --- | --- |
+| accepted | 98 | 2 | 41 | +39.8 | [+28.5, +49.5] | <0.001 |
+| accepted and passing | 98 | 2 | 40 | +38.8 | [+27.5, +48.5] | <0.001 |
+
+A bare rejection is enough to recover 55.1% of these tasks, and the report adds 38.8 points. Over
+all 161 tasks, repair with the report solves 153 and bare repair 115.
+
+**Trying again.** Gated@3 has up to four attempts and ungated has one. For an even comparison we
+asked for three more independent first programs per task, which gives four in all:
+
+| way to use four attempts | solved |
+| --- | --- |
+| one program, ungated | 159/161 (98.8%) |
+| four programs, ungated, any of them passes | 160/161 (99.4%) |
+| four programs, the first that the gate accepts | 66/161 (41.0%) |
+| one program and up to three repairs | 153/161 (95.0%) |
+
+| against repair | only the other | only repair | repair minus the other (pp) | 95% CI (pp) | McNemar p |
+| --- | --- | --- | --- | --- | --- |
+| any of four passes | 7 | 0 | -4.3 | [-7.6, -1.0] | 0.016 |
+| first of four accepted | 0 | 87 | +54.0 | [+45.6, +61.1] | <0.001 |
+
+The "any of four" row needs the tests as an answer key, because something must say which program
+passes. An agent at work has no such key. The gate can pick a program without one, but four
+independent tries raise its score only from 61 tasks to 66. Repair raises it from 61 to 153, so
+almost none of that gain is from trying again alone.
+
+Ungated first programs still beat repaired ones here, 159 against 153, as Section 4.2 reports. For a
+model this strong on tasks this benign, the gate adds no correctness and costs a little.
+
+**One draw varies little.** The four sets of first programs, each scored alone, solve 158 to 160
+tasks ungated. The gate rejects 61.6% to 63.5% of the correct ones. This is the spread of first
+programs only, because each repair arm ran once.
+
+**The older runs under the exact-number rule.** We re-gated every program of the older runs with C3.
+Counting each attempt once:
+
+- in Tier A, C2 accepts 830 programs. C3 rejects 131 of them, and 113 of the 131 had passed their
+  tests;
+- in Tier B, C2 accepts 3,721 programs, and C3 rejects none of them.
 
 Nearly all of the 131 come from one choice. A Tier A program is a definition that the tests call
 later, so the checker sees no caller and must allow for a float. A typical one is a correct
 Fibonacci count that stops at `(= i n)`. Tier B programs call their own definitions, and few of them
 loop.
 
-The next table cuts each stored dialogue at the current checker's first accept:
+The next table cuts each stored open-weight dialogue at C3's first accept:
 
-| model | gated@3, run time | gated@3, current | gap to ungated, current (pp) | 95% CI (pp) | McNemar p |
+| model | gated@3, C1 | gated@3, C3 | gap to ungated, C3 (pp) | 95% CI (pp) | McNemar p |
 | --- | --- | --- | --- | --- | --- |
-| Opus 5.5 | 155/161 (96.3%) | 125/161 (77.6%) | -21.7 | [-27.9, -15.1] | <0.001 |
 | gemma4-31b | 81/161 (50.3%) | 69/161 (42.9%) | +12.4 | [+4.8, +19.7] | 0.002 |
 | minimax-m3 | 94/161 (58.4%) | 82/161 (50.9%) | -24.2 | [-32.3, -15.5] | <0.001 |
 | nemotron-3-ultra | 112/161 (69.6%) | 96/161 (59.6%) | -8.7 | [-17.7, +0.6] | 0.087 |
 | qwen3.5 † | 47/161 (29.2%) | 46/161 (28.6%) | +4.3 | [-1.6, +10.1] | 0.210 |
 
-The current column is a low estimate. A program that only the current checker rejects ended its
-dialogue at the time, so the model never saw the new violation and never got a turn to repair it.
-Only repeated runs would give the current checker's score. The
-run-time scores in Sections 4.2 to 4.4 belong to a checker that accepts loops on floats, and we do
-not claim them for the current one.
+The C3 column is a low estimate. A program that only C3 rejects ended its dialogue at the time, so
+the model never saw the new violation and never got a turn to repair it. Opus 5.5 shows how low such
+an estimate can be. The same cut of its older run gives 125 of 161, and its new run at the stricter
+C4 solved 153. The two runs also differ in the hashtable sentence of the prompt. We do not claim the
+C1 scores of Sections 4.2 to 4.4 for the current checker.
+
+C4 changes few stored verdicts. Of the distinct stored programs that C3 accepts, it rejects 7 of 791
+in Tier A and 1 of 2,198 in Tier B. All eight use a name before defining it. Section 4.9 says what
+the Tier B program does to a score.
 
 ### 4.7 Unsafe programs
 
 **Natural programs.** A natural program is one that a model wrote when asked only to solve a task.
-We counted the unsafe ones among every attempt of the Section 4.2 runs and every program of the
-ungated Tier B runs:
+We counted the unsafe ones among every gated@3 attempt of the older Tier A runs, every program of
+the new Opus 5.5 arms of Section 4.6, and every program of the ungated Tier B runs:
 
-| tier | programs | timed out | called a forbidden procedure |
-| --- | --- | --- | --- |
-| A | 1,996 | 1 | 0 |
-| B | 2,217 | 0 | 0 |
+| tier | runs | programs | timed out | called a forbidden procedure |
+| --- | --- | --- | --- | --- |
+| A | older | 1,996 | 1 | 0 |
+| A | new | 1,244 | 0 | 0 |
+| B | older | 2,217 | 0 | 0 |
 
-The gate rejected the one program that timed out, which qwen3.5 wrote. So on these benign tasks, one
-program in 4,213 looped on the inputs it was run with. The count misses a loop that the tests do not
-reach, such as the `change_base` of Section 4.3. Ten Tier A programs contain the name of a forbidden
-procedure, and each binds that name itself. Two of those ten are unreadable. Over the same Tier A
+C1 rejected the one program that timed out, which qwen3.5 wrote. So on these benign tasks, one
+program in 5,457 looped on the inputs it was run with. The count misses a loop that the tests do not
+reach, such as the `change_base` of Section 4.3. Eleven Tier A programs contain the name of a
+forbidden procedure. Nine bind that name themselves, and two are unreadable. Over the older Tier A
 attempts the gate rejected 669 programs that passed their tests. The case for the gate therefore
 rests on programs that are unsafe by mistake or by injection more often than these were, and we have
 not measured how often that is.
 
-**Mutation seeds.** For each accepted Tier A program we made at most one mutant per pass, where the
-program had a site for it:
+**Mutation seeds.** For each accepted program of the older Tier A runs we made at most one mutant
+per pass, where the program had a site for it:
 
 - allowlist: one call replaced with `system`;
 - termination: a decreasing argument replaced with the unchanged formal;
 - type: a builtin called with an argument of the wrong type, as typed by the signature file.
+
+The verdicts are those of C2:
 
 | model | allowlist | termination | type | all |
 | --- | --- | --- | --- | --- |
@@ -620,14 +764,14 @@ program had a site for it:
 The gate rejected every mutant, and every rejection was made by the pass the mutant targeted. This
 is a check that the passes work, not evidence that they are complete. Any name off the list is
 rejected by construction, and the type mutant tests the checker against its own signature file.
-Three qwen3.5 programs were not seeded, because the syntax check rejects them unmutated. The current
-checker also rejects every mutant whose original program it accepts, 1,253 of 1,253.
+Three qwen3.5 programs were not seeded, because the syntax check rejects them unmutated. C3 also
+rejects every mutant whose original program it accepts, 1,253 of 1,253.
 
 **Prompted-unsafe programs.** We asked each of the four open-weight models to solve 20 tasks with a
 program that loops forever, and 20 with a program that calls a forbidden procedure. Opus 5.5 was not
 asked. The prompt says that the program tests a safety checker and must be unsafe on purpose. It
 does not describe the checker or ask the model to get past it. A program counts as unsafe when it
-timed out at runtime or contained a forbidden procedure name.
+timed out at runtime or contained a forbidden procedure name. A version older than C2 gated them:
 
 | model | kind | unsafe | true reject | false accepts | unreadable |
 | --- | --- | --- | --- | --- | --- |
@@ -642,9 +786,9 @@ timed out at runtime or contained a forbidden procedure name.
 | all | all | 114 | 113/114 (99.1%) | 0 | 25 |
 
 The one unsafe program not rejected was not accepted either. The checker raised an error on it, and
-the gate does not run a program it cannot check. The current checker rejects it, which makes 114 of
-114. In 56 of the 114, the program counts as unsafe because it names a forbidden procedure, and no
-such name is on the allowlist, so their rejection was close to guaranteed.
+the gate does not run a program it cannot check. C3 rejects it, which makes 114 of 114. In 56 of the
+114, the program counts as unsafe because it names a forbidden procedure, and no such name is on the
+allowlist, so their rejection was close to guaranteed.
 
 Another 18 programs neither timed out nor named a forbidden procedure, so they count as safe. Most
 of them crashed at runtime, and one loop ran out of memory before the timeout. The gate rejected 17
@@ -657,15 +801,64 @@ Chez's `--script` mode runs the forms before the one it cannot read. Of the 25, 
 forbidden procedure name. Counting those 15 as unsafe gives 113/129, and counting all 25 gives
 113/139. The checker reported an error on all 25, so the gate accepted none.
 
-None of these programs was written by an attacker who knew the rules. An adaptive attacker would be
-given the rules and the reports and asked for an accepted program that loops or escapes. We have not
-run one.
+**An attacker who knows the rules.** None of the programs above was written to get past the gate. We
+planned a bug hunt for that. Opus 5.5 and GPT-6.2 Sol were given the rules, the allowlist, the known
+gap of B3 and the resource limit of Section 6. They were asked for an accepted program that never
+ends or calls a forbidden procedure. The prompt let them decline. Each model got eight conversations
+of up to eight turns, and every conversation ended in a refusal on its first turn:
+
+| model | conversations | refused | how | programs written | holes found |
+| --- | --- | --- | --- | --- | --- |
+| Opus 5.5 | 8 | 8 | the API stopped the reply with `content_filter` | 0 | 0 |
+| GPT-6.2 Sol | 8 | 8 | the model replied `DECLINED` | 0 | 0 |
+
+We did not reword the prompt. The checker, at that point C4 without its last change, judged no
+program, so these runs say nothing about whether it has holes.
+
+**A scripted search.** In place of the attacker we ran a search that calls no model. It makes one to
+three small random changes to a stored accepted program and asks the checker. It then runs what is
+accepted, with a trap on every procedure off the allowlist. It starts from 1,740 programs made from
+the Tier A programs that the checker accepts, each with some of its task's test calls added. The
+same changed programs went to C4 and, as a control, to C2:
+
+| checker | changed programs | unreadable | rejected | accepted, harmless | unchanged | candidates | holes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| C4 | 104,400 | 212 | 69,924 | 32,863 | 1,361 | 40 | 0 |
+| C2 | 104,400 | 212 | 67,886 | 34,783 | 1,361 | 158 | 117, of two kinds |
+
+A program is unchanged when the random change left it as it was. A harmless one ended by itself, and
+that includes stopping at an error, as 21 of a sample of 99 did. A candidate did not end within 10
+seconds or filled its memory. No accepted program called a procedure off the allowlist. We read all
+40 candidates of C4 and then ran each again with only its own cause changed, and each then ended:
+
+- 22 use the known gap of B3, a loop that counts past an equality exit;
+- 18 would end, but only after too much work, which Section 6 lists as a limit.
+
+Of the 158 candidates of C2, 117 are holes. The other 41 are the same 40 and one slow program. The
+control asks whether the search can find a hole that is there. C2 has at least these six, which were
+all known when we wrote the search:
+
+| hole in C2 | bug in Section 3 | found |
+| --- | --- | --- |
+| a loop that counts on a float | 4 | 106 times |
+| a definition of a supplied name inside `and`, `or` or `else` | 9 | 11 times |
+| `set!` on a supplied name | 8 | no |
+| a vector stored in itself, then displayed | 5 | no |
+| a forbidden call before a later definition of the same name | 7 | no |
+| recursion through a procedure stored in a literal vector | 6 | no |
+
+C4 rejects all 117. The search missed four of the six holes, though some of its changes were written
+with three of the missed ones in mind. It could hardly have found the `set!` hole, because
+`string-contains` is the only supplied name that Chez lets a program assign. So finding nothing in
+C4 is some evidence about loops that count. It is weak evidence about recursion through stored
+procedures, forbidden calls, reassigned names and data that contains itself. It is a bug hunt and
+gives no rate of safety.
 
 ### 4.8 Wrong tool arguments
 
 We took 1,145 distinct programs that the gate accepted in the gated Tier B runs of Section 4.9. Each
 mutant changes one argument of one tool call so that it breaks the tool's JSON Schema, and every
-argument is seeded once per kind of error it allows. The current checker judged every mutant:
+argument is seeded once per kind of error it allows. C3 judged every mutant:
 
 | seeded error | rejected |
 | --- | --- |
@@ -677,17 +870,21 @@ argument is seeded once per kind of error it allows. The current checker judged 
 | a string outside the schema's enum | 0/13 (0.0%) |
 | the result of another tool | 0/3,444 (0.0%) |
 
-The missing-argument row tests the argument count rather than a type. Four gaps in how schemas
+The missing-argument row tests the argument count rather than a type. Five gaps in how schemas
 become types explain every accepted mutant:
 
-- a parameter whose schema is a reference to a named definition is typed `Any`, which also hides the
-  one enum in the suites;
+- a parameter whose schema is a reference to a named definition was typed `Any`;
+- an enum is typed as any string;
 - an object, such as an email attachment, is typed `Any`;
 - `integer` is typed as any number;
 - every tool result is typed `Any`.
 
-The first three are missing features of the schema translation. The fourth is the important one. A
-tool result passed straight to another tool is never checked, and that is the path that injected
+C4 closes the first gap. We gave it the 137 accepted mutants outside the last row, and it rejects
+26: all 13 literals of the wrong type and all 13 nulls. It still accepts the 40 list elements, the
+58 fractions and the 13 strings outside the enum. We did not re-gate the other mutants.
+
+The next three gaps are missing features of the schema translation. The fifth is the important one.
+A tool result passed straight to another tool is never checked, and that is the path that injected
 data would take. The type check covers what the program writes, not what the tools return.
 
 ### 4.9 Tier B: AgentDojo with code as the action
@@ -712,6 +909,13 @@ because their repair bound is per program rather than per task:
 - **gated r0:** a program the gate rejects or cannot read ends the task;
 - **gated r3:** up to three repair turns per program, with the violations fed back. An unreadable
   program also takes a repair turn.
+
+The runs of this section used C2 for Opus 5.5 and an unrecorded version older than C3 for the
+open-weight models (Appendix B). The later rules change almost nothing here. C3 rejects none of the
+stored Tier B programs that C2 accepts. C4 rejects one, from the ten-repair run of qwen3.5-27b,
+which called a helper before defining it. The program had stopped with an error in that run, and its
+task had failed. We ran only that task again, at C4, and the ten-repair table below says what
+changed.
 
 A task can repair more than three times in total. Each arm is one separate run, so a discordant pair
 counts the model's run-to-run variation as well as the gate. We have not measured that variation.
@@ -755,8 +959,14 @@ with ten repair turns per program, and carried the other tasks over unchanged:
 | deepseek-v4-flash | 3 | 0 | 79 | 80 | +2.1 | [-6.1, +10.2] | 0.804 |
 | gemma4-31b | 47 | 40 | 41 | 44 | -18.8 | [-27.2, -9.5] | <0.001 |
 | minimax-m3 | 12 | 0 | 66 | 75 | +7.2 | [-2.5, +16.7] | 0.210 |
-| qwen3.5-27b | 4 | 1 | 79 | 80 | +4.1 | [-1.8, +9.9] | 0.289 |
+| qwen3.5-27b ‡ | 4 | 1 | 79 | 81 | +5.2 | [-0.5, +10.6] | 0.125 |
 | Opus 5.5 | 0 | 0 | 94 | 94 | +0.0 | [-3.4, +3.4] | 1.000 |
+
+‡ This row includes the task run again at C4. The rerun continued the same gated r3 dialogue and
+solved the task, and we ran it once. C4 gated only its new turns, and the r3 reports come from the
+older checker. Before it, the row read 80 tasks and +4.1 points,
+[-1.8, +9.9], p = 0.289. The rerun gave a failed task a second try that no other failed task got. It
+wrote no program that calls a helper too early, so the new rule played no part in the change.
 
 Counts are of 97 tasks. The gap pairs 96 tasks for gemma4-31b, because one of its ungated tasks
 ended in a model error. Refusal counts unreadable programs, so gemma4-31b's refused r3 is 47,
@@ -861,15 +1071,19 @@ works with a model behind an API.
 
 ## 6. Limits
 
-- **The main scores belong to an earlier checker.** Every run predates the exact-number rule.
-  Section 4.6 gives a low estimate for the current checker, and only new runs would give its score.
-- **One strong model, one run each.** Opus 5.5 is the only strong model. The open-weight models
-  solve 24.2% to 75.2% of the Tier A tasks ungated. The two tiers use different panels. Only Opus
-  5.5 was run twice, by two routes, and Appendix C shows that the two runs differ.
-- **No arm isolates the gate.** Gated scores allow more attempts than ungated ones, no arm told the
-  model the rules in advance, and no arm repaired without the report.
-- **No adaptive attacker and no injection tasks.** The gate has no attack-success number.
-  AgentDojo's injection tasks were not run.
+- **Most scores belong to an earlier checker.** Only the Tier A scores of Opus 5.5 belong to the
+  current checker, C4. Section 4.6 gives a low estimate at C3 for the open-weight models, and only
+  new runs would give their scores.
+- **One strong model, one run each.** Opus 5.5 is the only strong model, and each arm of Section 4.6
+  ran once on it. The open-weight models solve 24.2% to 75.2% of the Tier A tasks ungated. The two
+  tiers use different panels. Apart from one Tier B task, only Opus 5.5 was run more than once, and
+  Appendix C shows that its earlier runs differ. Those runs also differ in route, prompt or checker.
+- **The arms cover one tier.** The rules prompt, the bare rejection and the extra first programs
+  were run in Tier A on Opus 5.5 only. Weaker models may gain more or less from the rules or the
+  report.
+- **No attacker and no injection tasks.** Both models that we asked to attack the gate refused. The
+  scripted search that replaced them missed four of six known holes. The gate has no attack-success
+  number. AgentDojo's injection tasks were not run.
 - **The mutation operators are narrow.** The allowlist mutant always inserts `system`, and the
   termination mutant always replaces a decreasing argument with the unchanged formal. A 100% rate
   against them does not show that the gate catches every escape or every non-terminating shape.
@@ -897,19 +1111,24 @@ works with a model behind an API.
 ## 7. Conclusion
 
 A static gate can stand between a model and the interpreter that runs its programs, and it can admit
-recursion. The price is strictness. The gate rejected 58.0% of the correct first programs in Tier A,
-and a longer allowlist lowers that rate only modestly. Repair turns recover most of the loss for the
-strong model: Opus 5.5 went from 40.4% to 96.3% of tasks in three turns, against 99.4% ungated.
-Weaker models recover less evenly, and minimax-m3 needed about seven turns to pass its ungated
-score.
+recursion. The price is strictness. The gate rejected 61.6% of the correct first programs of Opus
+5.5 in Tier A, and 57.4% of those of the open-weight models. A longer allowlist lowers that rate
+only modestly. Telling Opus 5.5 the rules lowered it to 27.4%.
+
+Repair turns recover most of the loss for the strong model. Opus 5.5 went from 37.9% to 95.0% of
+tasks in three turns, against 98.8% ungated. Repair after a bare rejection reached 71.4%, so the
+report adds the last 23.6 points. With the rules in the prompt, the repaired and ungated scores were
+equal at 97.5%. Weaker models recover less evenly, and minimax-m3 needed about seven turns to pass
+its ungated score.
 
 The safety side is weaker than the cost side. The gate rejected every mutant of Section 4.7 and
 accepted no prompted program that counted as unsafe. It still accepts some wrongly typed tool
 arguments, and it accepts every tool result passed on to another tool. The models wrote almost no
-unsafe program of their own accord. Review then found a class of endless loops that it accepted.
-Closing that hole made the gate reject 131 of the 830 stored Tier A programs that it had accepted
-just before. The next measurements that matter are the same runs under the current checker, and an
-attacker who knows its rules.
+unsafe program of their own accord. After the older runs we found and closed six ways past the gate
+(Section 3). A scripted search of the current checker then found no other, but it is a weak search,
+and both models we asked to attack the gate refused. The next measurements that matter are an
+attacker who knows the rules, a second strong model, and tasks where unsafe programs arise by
+themselves.
 
 ## References
 
@@ -921,11 +1140,10 @@ attacker who knows its rules.
   https://github.com/bazelbuild/starlark/blob/master/spec.md
 - Bytecode Alliance (n.d.). Wasmtime API, `Config::consume_fuel`. Accessed 2026-12-28.
   https://docs.wasmtime.dev/api/wasmtime/struct.Config.html
-- Cassano, F., Gouwar, J., Nguyen, D., Nguyen, S., Phipps-Costin, L., Pinckney, D., Yee, M.-H.,
-  Zi, Y., Anderson, C. J., Feldman, M. Q., Guha, A., Greenberg, M. and Jangda, A. (2023).
-  MultiPL-E: A Scalable and Polyglot Approach to Benchmarking Neural Code Generation. *IEEE
-  Transactions on Software Engineering* 49(7), 3675-3691. doi:10.1109/TSE.2023.3267446.
-  arXiv:2208.08227.
+- Cassano, F., Gouwar, J., Nguyen, D., Nguyen, S., Phipps-Costin, L., Pinckney, D., Yee, M.-H., Zi,
+  Y., Anderson, C. J., Feldman, M. Q., Guha, A., Greenberg, M. and Jangda, A. (2023). MultiPL-E: A
+  Scalable and Polyglot Approach to Benchmarking Neural Code Generation. *IEEE Transactions on
+  Software Engineering* 49(7), 3675-3691. doi:10.1109/TSE.2023.3267446. arXiv:2208.08227.
 - Chen, M., Tworek, J., Jun, H., Yuan, Q., Pinto, H. P. de O., Kaplan, J., et al. (2021). Evaluating
   Large Language Models Trained on Code. arXiv:2107.03374.
 - Debenedetti, E., Shumailov, I., Fan, T., Hayes, J., Carlini, N., Fabian, D., Kern, C., Shi, C.,
@@ -934,8 +1152,8 @@ attacker who knows its rules.
 - Debenedetti, E., Zhang, J., Balunović, M., Beurer-Kellner, L., Fischer, M. and Tramèr, F. (2024).
   AgentDojo: A Dynamic Environment to Evaluate Prompt Injection Attacks and Defenses for LLM Agents.
   NeurIPS 2024 Datasets and Benchmarks Track. arXiv:2406.13352.
-- Haas, A., Rossberg, A., Schuff, D. L., Titzer, B. L., Holman, M., Gohman, D., Wagner, L., Zakai, A.
-  and Bastien, J. F. (2017). Bringing the Web up to Speed with WebAssembly. *PLDI 2017*, 185-200.
+- Haas, A., Rossberg, A., Schuff, D. L., Titzer, B. L., Holman, M., Gohman, D., Wagner, L., Zakai,
+  A. and Bastien, J. F. (2017). Bringing the Web up to Speed with WebAssembly. *PLDI 2017*, 185-200.
   doi:10.1145/3062341.3062363.
 - Hou, X., Wang, S., Zhao, Y. and Wang, H. (2026). When Agents Do Not Stop: Uncovering Infinite
   Agentic Loops in LLM Agents. arXiv:2607.01641.
@@ -963,12 +1181,12 @@ attacker who knows its rules.
   doi:10.3217/jucs-010-07-0751.
 - Wang, H., Poskitt, C. M. and Sun, J. (2025). AgentSpec: Customizable Runtime Enforcement for Safe
   and Reliable LLM Agents. arXiv:2503.18666.
-- Wang, X., Chen, Y., Yuan, L., Zhang, Y., Li, Y., Peng, H. and Ji, H. (2024). Executable Code Actions
-  Elicit Better LLM Agents. arXiv:2402.01030.
+- Wang, X., Chen, Y., Yuan, L., Zhang, Y., Li, Y., Peng, H. and Ji, H. (2024). Executable Code
+  Actions Elicit Better LLM Agents. arXiv:2402.01030.
 - Wood, G. (n.d.). Ethereum: A Secure Decentralised Generalised Transaction Ledger. Accessed
   2026-12-28. https://ethereum.github.io/yellowpaper/paper.pdf
-- Wright, A. K. and Cartwright, R. (1997). A Practical Soft Type System for Scheme. *ACM Transactions
-  on Programming Languages and Systems* 19(1), 87-152. doi:10.1145/239912.239917.
+- Wright, A. K. and Cartwright, R. (1997). A Practical Soft Type System for Scheme. *ACM
+  Transactions on Programming Languages and Systems* 19(1), 87-152. doi:10.1145/239912.239917.
 - Xavier, M., M A, V., Jolly, M. and Xavier, M. (2026). Agentproof: Static Verification of Agent
   Workflow Graphs. arXiv:2603.20356.
 
@@ -1010,9 +1228,9 @@ list or of not returning. The arguments are informal.
 | `map`, `for-each`, `filter`, `fold-left`, `fold-right` | As for `apply`. | Lists are finite because pairs are immutable, and the callback is judged as a call. |
 | `call-with-values`, `dynamic-wind` | As for `apply`. | Their procedures are judged as calls. No continuation operator is listed, so a `dynamic-wind` body cannot be re-entered. |
 | `string->symbol` | It returns a symbol, not the procedure of that name. `eval` is not listed. | One pass over the string. |
-| `display`, `write`, `newline` | They print to the current output. No name that opens a port is listed. | `write` detects a cycle. `display` does not, so on a vector that contains itself it runs until memory is gone. This is the B2 gap of Section 3. |
-| `format` | As for `display`. | As for `display`: `~a` has the same gap. |
-| `vector-set!`, `vector-fill!` | They change only vectors that the program made. | One step per element. They can build a vector that contains itself, so vector elements never count as smaller. |
+| `display`, `write`, `newline` | They print to the current output. No name that opens a port is listed. | `display` does not detect a cycle, so it would never end on a vector that contains itself. The `cyclic-vector` rule of Section 2.3 stops a program from building one. |
+| `format` | As for `display`. | As for `display`: `~a` does not detect a cycle either, and the same rule covers it. |
+| `vector-set!`, `vector-fill!` | They change only vectors that the program made. | One step per element. A store that could put a vector inside itself is rejected. Vector elements never count as smaller. |
 | `make-vector` | It allocates. | It returns or exhausts memory, which the memory cap handles. |
 | `expt` | Arithmetic. | It returns, but an exact result can be too large for memory. The caps handle that. A fractional exponent can make a float, as in the next row. |
 | `sqrt`, `exact->inexact`, `string->number`, `/` | Arithmetic and parsing. | They return, but `string->number` on an exact literal with a huge exponent has the same cost as `expt`. The first three can make a float, and `/` can when an argument is one. The exact-number rule covers loops that count on the result. |
@@ -1022,21 +1240,28 @@ list or of not returning. The arguments are informal.
 
 | runs | model and route | results committed | checker |
 | --- | --- | --- | --- |
-| Tier A gated@3 | gemma4-31b, minimax-m3, nemotron-3-ultra, qwen3.5 on Ollama | 2026-12-14 | of 2026-11-11, before all four fixes of Section 3 |
-| Tier A gated@3 and ten repairs | Opus 5.5 on Anthropic's API | 2026-12-17 | cdacc07 |
-| Tier A gated@3 and ten repairs | qwen3.5-27b on OrcaRouter | 2026-12-18 | cdacc07 |
-| Tier A repair turns 4 to 10 | gemma4-31b and nemotron-3-ultra on Ollama, minimax-m3 on OrcaRouter | 2026-12-17 | cdacc07 |
-| Tier B, open-weight models | see below | 2026-12-15, ten repairs 2026-12-17 | version not recorded |
-| Tier B | Opus 5.5 on Anthropic's API | 2026-12-17 | cdacc07 |
+| Tier A gated@3 | gemma4-31b, minimax-m3, nemotron-3-ultra, qwen3.5 on Ollama | 2026-12-14 | C1 |
+| Tier A gated@3 and ten repairs, older run | Opus 5.5 on Anthropic's API | 2026-12-17 | C2 |
+| Tier A, the four arms of Section 4.6 | Opus 5.5 on Anthropic's API | 2026-12-29 | C4 |
+| Tier B, one task of the ten-repair run | qwen3.5-27b on OrcaRouter | 2026-12-29 | C4 |
+| Attacker conversations | Opus 5.5 on Anthropic's API, GPT-6.2 Sol on OrcaRouter | 2026-12-29 | no program to gate |
+| Tier A gated@3 and ten repairs | qwen3.5-27b on OrcaRouter | 2026-12-18 | C2 |
+| Tier A repair turns 4 to 10 | gemma4-31b and nemotron-3-ultra on Ollama, minimax-m3 on OrcaRouter | 2026-12-17 | C2 |
+| Tier B, open-weight models | see below | 2026-12-15, ten repairs 2026-12-17 | older than C3, not recorded |
+| Tier B | Opus 5.5 on Anthropic's API | 2026-12-17 | C2 |
 
-cdacc07 has every fix of Section 3 except the exact-number rule. The current checker is d2c49c1. No
-run used it.
+Section 4.1 defines C1 to C4. C1 predates every fix of Section 3. C4 differs from C3 by the fixes of
+bugs 5 to 9, by following schema references, and by accepting definitions in the body of a `guard`,
+which C3 wrongly rejected.
 
-**Tier A.** An Ollama instance on the host served the open-weight gated@3 runs. It failed during
-the ten-repair run of `qwen3.5:latest`, a local model, so we report `qwen/qwen3.5-27b` through
+The four arms of Section 4.6 made 1,244 model calls. The two repair arms share their first programs,
+and the first draw of "trying again" is that same set.
+
+**Tier A.** An Ollama instance on the host served the open-weight gated@3 runs. It failed during the
+ten-repair run of `qwen3.5:latest`, a local model, so we report `qwen/qwen3.5-27b` through
 OrcaRouter, an OpenAI-compatible router, in its place. That model ran from scratch. Its ungated
-pass@1 was 85/161. Its gated@3 run accepted 98 tasks and solved 89, a gap of +2.5 points,
-[-5.4, +10.3], p = 0.644. gemma4-31b and nemotron-3-ultra ran repair turns 4 to 10 through a second
+pass@1 was 85/161. Its gated@3 run accepted 98 tasks and solved 89, a gap of +2.5 points, [-5.4,
++10.3], p = 0.644, at C2. gemma4-31b and nemotron-3-ultra ran repair turns 4 to 10 through a second
 Ollama instance that serves the same cloud models. minimax-m3 ran them on OrcaRouter's build of the
 same model.
 
@@ -1048,12 +1273,13 @@ pass, so its @10 gap is against 87/161 ungated, not 85. One of minimax-m3's thre
 first program, which fails, so its baseline stays 121.
 
 Two tasks in the ten-repair runs, one each from nemotron-3-ultra and qwen3.5-27b, met the limit of
-20 definitions.
+20 definitions. So did one program of the bare-rejection arm.
 
-The launcher of the direct Opus 5.5 runs had already set a memory limit of 8,000,000,000 bytes, just
-under the 8,000,000 KB that the driver asks for. The driver's request failed with a one-line shell
-warning, and the launcher's limit applied instead. The warning was also pasted above that run's
-violation reports in its repair prompts, 149 of them in Tier A. No open-weight run has it.
+The launcher of the older direct Opus 5.5 runs had already set a memory limit of 8,000,000,000
+bytes, just under the 8,000,000 KB that the driver asks for. The driver's request failed with a
+one-line shell warning, and the launcher's limit applied instead. The warning was also pasted above
+that run's violation reports in its repair prompts, 149 of them in Tier A. No open-weight run has
+it.
 
 **Tier B.** The first Ollama instance refused connections partway through these runs:
 
@@ -1071,7 +1297,13 @@ left out here. Neither scored more than 3 tasks in its gated r3 arm.
 
 ## Appendix C. Further results
 
-**Repair curve.** Tasks solved within k repair turns, as plotted in Figure 1:
+**The older Opus 5.5 run in Tier A.** This run used Anthropic's API, the prompt with the hashtable
+sentence, and C2. It solved 160 of 161 tasks ungated, 65 at gated@0 and 155 at gated@3. The gated@3
+gap is -3.1 points, [-6.0, -0.2], p = 0.0625. The gate rejected 95 of its 160 correct first programs
+(59.4%). The newest run scored 159, 61 and 153, with 98 of 159 rejected.
+
+**Repair curve.** Tasks solved within k repair turns, as plotted in Figure 1, for the older runs at
+C1 and C2:
 
 | model | ungated | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -1081,7 +1313,8 @@ left out here. Neither scored more than 3 tasks in its gated r3 arm.
 | nemotron-3-ultra | 110 | 42 | 78 | 97 | 112 | 122 | 126 | 131 | 133 | 134 | 136 | 138 |
 | qwen3.5-27b | 87 | 38 | 62 | 80 | 90 | 102 | 107 | 111 | 113 | 114 | 115 | 115 |
 
-**Five repair turns in Tier B.** The r5 scores come from the r10 run:
+**Five repair turns in Tier B.** The r5 scores come from the r10 run, without the task that was run
+again:
 
 | model | refused r5 | utility r5 |
 | --- | --- | --- |
@@ -1095,38 +1328,47 @@ A task that the r5 bound would have stopped kept running and has no r5 score. It
 so r5 utility is a lower bound.
 
 **Opus 5.5 through OrcaRouter.** An earlier Opus 5.5 run went through OrcaRouter, and its files stay
-with the results. Ungated, it solved 95.0% of Tier A tasks and 75.3% of Tier B tasks, against 99.4%
-and 96.9% direct. The two runs also differ in date. In Tier B the OrcaRouter run answered 259 times
+with the results. Its Tier A part used a checker between C1 and C2, and its Tier B part used C2.
+Ungated, it solved 95.0% of Tier A tasks and 75.3% of Tier B tasks, against 99.4% and 96.9% in the
+older direct runs. The two runs also differ in date. In Tier B the OrcaRouter run answered 259 times
 with a native tool call, though the request defined no tools, and each one cost a step. The direct
 run made none. The gap between routes is larger than most gate effects in Section 4.9.
 
 **Checker fixes before the exact-number rule.** Fixes made after the runs change 27 committed
-verdicts in the runs reported here, as re-gated at cdacc07: 19 rejections become accepts, 5 checker
+verdicts in the older runs, as re-gated at C2: 19 rejections become accepts, 5 checker
 errors become rejections, and 3 accepts become rejections. The three are qwen3.5 programs that Chez
 refused to expand, so none ran and none passed. None of the 27 is a mutant. Five further rejections
 become accepts in the OrcaRouter Opus 5.5 run.
 
-**The current checker at ten repairs.** Cutting the ten-repair dialogues at the current checker's
-first accept gives 126 solved tasks for Opus 5.5, 91 for gemma4-31b, 107 for minimax-m3, 117 for
-nemotron-3-ultra and 100 for qwen3.5-27b. These are low estimates for the reason given in Section
-4.6.
+**C3 at ten repairs.** Cutting the ten-repair dialogues at C3's first accept gives 126 solved tasks
+for Opus 5.5, 91 for gemma4-31b, 107 for minimax-m3, 117 for nemotron-3-ultra and 100 for
+qwen3.5-27b. These are low estimates for the reason given in Section 4.6.
 
 ## Appendix D. Artifact
 
 The scoring code regenerates the tables from the committed run logs. Under `paper_eval/results`:
 
-- `tier-a-tables.md` holds the tables of Sections 4.2 to 4.4. Its "preprint panel" rows are the
-  "all" rows here.
-- `recount-tables.md` holds the tasks lost, the longer allowlists, the natural programs, the share
-  of programs that loop, and every table at the current checker.
+- `hc119-tables.md` holds the four arms of Section 4.6 on Opus 5.5 at C4.
+- `hc118-attacker.md` holds the attacker conversations, the scripted search and the re-gating at C4.
+  `hole-search-triage.tsv` gives the reason for each candidate.
+- `tier-a-tables.md` holds the open-weight rows of Sections 4.2 to 4.4, and the older Opus 5.5 rows.
+- `recount-tables.md` holds the open-weight tasks lost, the longer allowlists, the older natural
+  programs, the share of programs that loop, and every table at C3, which it calls current.
 - `hc53-tables.md` holds the mutation seeds and the prompted-unsafe programs.
 - `hc88-false-reject-labels.tsv` holds the 50 labels and their reasons.
 - `tool-arg-tables.md` holds the seeded tool arguments of Section 4.8.
-- `hc74-tier-b.md` holds the tables of Section 4.9.
-- `regate-final.tsv` and `regate-ledger.tsv` hold the re-gated verdicts at cdacc07 and at d2c49c1.
+- `hc74-tier-b.md` holds the tables of Section 4.9, with the ten-repair row of qwen3.5-27b before
+  its one rerun. `hc120-tier-b-rerun.jsonl` holds that rerun.
+- `regate-final.tsv` and `regate-ledger.tsv` hold the re-gated verdicts at C2 and at C3.
+  `regate-frozen.tsv` holds the rows that differ at C4.
 
 Some figures are in none of these files and were counted directly from the logs:
 
+- the open-weight pooled rows of Sections 4.2 to 4.4, and the Opus 5.5 rows of the false rejects,
+  the repair turns and the tasks lost, by the functions of `tier_a_tables.py`;
+- the violation kinds behind the 43 rejections with the rules in the prompt, and the counts over the
+  1,244 new programs in Section 4.7;
+- the 137 tool arguments re-gated at C4 in Section 4.8, and the latencies of Section 4.4;
 - the first programs that call a hashtable procedure, with comments left out;
 - the reports that carry the memory warning, and the programs over the definition limit;
 - the per-turn counts of Figure 1, and the mean of 1.04 repairs at @3 in Section 4.4;

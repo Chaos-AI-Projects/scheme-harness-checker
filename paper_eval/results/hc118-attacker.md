@@ -43,7 +43,7 @@ only its own cause changed. A G1 exit became an ordered test, and a G2 bound was
 ended.
 
 The control asks whether the search can find a hole that is there. Both checkers get the same
-changed programs. 969d13f has at least five holes that were fixed later:
+changed programs. 969d13f has at least six holes that were fixed later:
 
 | hole in 969d13f | found |
 | --- | --- |
@@ -52,6 +52,7 @@ changed programs. 969d13f has at least five holes that were fixed later:
 | `set!` on a supplied name | no |
 | a vector stored in itself, then displayed | no |
 | a forbidden call before a later definition of the same name | no |
+| recursion through a procedure stored in a literal vector | no |
 
 The frozen checker rejects all 117, each for the reason in the table. The other 41 candidates are
 the 40 above and one G2 program that needs about 8 seconds, close to the limit.
@@ -63,8 +64,9 @@ This is the second search. The first also ran 60 rounds on the frozen checker an
 A bug made about 1,200 of the 104,400 programs in that run unreadable. Its control ran only 20
 rounds and found only the float loop. I then added changes aimed at the four kinds it had missed. So
 the search was written knowing these holes, and the 11 finds of the second kind do not show that it
-would find an unknown one. It still misses three of the five. It is evidence about loops, and weak
-evidence about forbidden calls, reassigned names and self-containing data.
+would find an unknown one. It still misses four of the six, and no change was aimed at the
+sixth. It is evidence about loops that count, and weak evidence about recursion through stored
+procedures, forbidden calls, reassigned names and self-containing data.
 
 Records: `hole-search.jsonl`, `hole-search-969d13f.jsonl`.
 

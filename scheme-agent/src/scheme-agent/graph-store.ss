@@ -37,10 +37,11 @@
 ;; middle of one.
 ;;
 ;; Edges carry a weight, which time never changes. Adding an edge that
-;; exists adds to it. A follows edge, which says no more than that one step
-;; came after another, weighs less the longer the time between the two
-;; steps; that is settled when the later one is written. Of two edges of
-;; similar weight, a spread prefers the newer.
+;; exists adds to it, and dates the edge by the later of the two times. A
+;; follows edge, which says no more than that one step came after another,
+;; weighs less the longer the time between the two steps; that is settled
+;; when the later one is written. Of two edges of similar weight, a spread
+;; prefers the newer.
 
 (library (scheme-agent graph-store)
   (export make-graph-store
@@ -408,8 +409,8 @@
   ;; -------------------------------------------------------------------------
 
   ;; Writes the edge src -> dst of this kind, or adds weight to the one
-  ;; there, which keeps the time it was first written. A revises edge also
-  ;; empties the summaries over the note it hides.
+  ;; there, which then takes at as its time unless its own is later. A
+  ;; revises edge also empties the summaries over the note it hides.
   (define graph-store-add-edge!
     (case-lambda
       ((g src dst kind weight) (graph-store-add-edge! g src dst kind weight (now)))
@@ -425,7 +426,8 @@
            (lambda ()
              (sqlite-run db
                "INSERT INTO edge (src, dst, kind, weight, at) VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT (src, dst, kind) DO UPDATE SET weight = weight + excluded.weight"
+                ON CONFLICT (src, dst, kind) DO UPDATE
+                  SET weight = weight + excluded.weight, at = max(at, excluded.at)"
                (list src dst kind (inexact weight) at))
              (when (string=? kind "revises") (empty-summaries! db dst))))))))
 

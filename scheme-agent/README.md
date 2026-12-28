@@ -343,7 +343,7 @@ similar weight goes first.
 - `(graph-store-add-node! g kind body [at [source]])` — returns the new node's id; `source` is the
   name of the tool of a call or a result
 - `(graph-node-label node)` — what a model sees as the node's kind: `user`, `result <tool>`, or the kind
-- `(graph-store-add-edge! g src dst kind weight)` — adds an edge, or strengthens the one there
+- `(graph-store-add-edge! g src dst kind weight)` — adds an edge, or strengthens the one there and dates it by the later time
 - `(graph-store-get g id)`, `(graph-store-count g)`, `(graph-store-newest g n)`
 - `(graph-store-search g text k [kind])` — keyword search over descriptions, `(id . score)` pairs;
   the symbol `step` as kind leaves summaries out, `user` keeps only what the user typed, and

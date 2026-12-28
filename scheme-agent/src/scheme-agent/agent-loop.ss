@@ -242,8 +242,8 @@
   ;; that text as an answer. graph-record.ss says what each step points at,
   ;; and how graph-segment-group? changes it. recalled lists the ids of the
   ;; nodes the context builder put in this turn's context; the input gets a
-  ;; recalled edge of weight 1 to each, which strengthens an edge that
-  ;; already joins the pair.
+  ;; recalled edge of weight 1 to each. The input was just written, so these
+  ;; edges are new and none strengthens an old one.
   (define agent-run-with-history
     (case-lambda
       ((agent messages)

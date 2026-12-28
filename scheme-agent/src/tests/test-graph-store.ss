@@ -188,7 +188,7 @@
                  (lambda () (graph-store-add-node! g "input" "a" +inf.0)))
   (assert-equal "and writes nothing" (graph-store-count g) 0))
 
-(display "\nTest 7: adding an existing edge adds to its weight, whatever its age\n")
+(display "\nTest 7: adding an existing edge adds to its weight and dates it by the later time\n")
 (let ((g (make-graph-store path)))
   (graph-store-add-node! g "input" "a" t0)
   (graph-store-add-node! g "input" "b" t0)
@@ -200,17 +200,17 @@
      (unless (string=? kind "follows") (graph-store-add-edge! g 2 1 kind 1.0 t0))
      (assert-equal (string-append "a " kind " edge") (row) (list 1.0 t0))
      (graph-store-add-edge! g 2 1 kind 2.0 (+ t0 (* 365 day)))
-     (assert-equal (string-append "a year on, a " kind " edge adds up and keeps its first time")
-                   (row) (list 3.0 t0)))
+     (assert-equal (string-append "a year on, a " kind " edge adds up and takes the new time")
+                   (row) (list 3.0 (+ t0 (* 365 day)))))
    (remove "revises" graph-edge-kinds))
   (graph-store-add-edge! g 2 1 "recalled" 1.0 t0)
   (assert-equal "another kind on the same pair is left alone"
                 (graph-store-edge-weight g 2 1 "related") 3.0)
   (graph-store-add-edge! g 2 1 "related" 1.0 (- t0 day))
-  (assert-equal "though added to with an earlier time"
+  (assert-equal "an earlier time adds weight and does not move the edge back"
                 (map vector->list
                      (sqlite-query (graph-store-db g) "SELECT weight, at FROM edge WHERE kind = 'related'" '()))
-                (list (list 4.0 t0))))
+                (list (list 4.0 (+ t0 (* 365 day))))))
 (remove-db path)
 
 (display "\nTest 8: search reads descriptions by keyword, best bm25 first\n")
@@ -450,6 +450,12 @@
   (assert-equal "in either order"
                 (last-place (list 6 "related" 1.0 t0) (list 6 "recalled" 1.0 (+ t1 day))
                             (list 7 "related" 1.0 t1))
+                '(6))
+  ;; Node 6 joined the hub first. Its edge is then strengthened, too little to
+  ;; weigh more than a similar amount.
+  (assert-equal "an edge strengthened since counts as newer than one written since"
+                (last-place (list 6 "recalled" 1.0 t0) (list 7 "recalled" 1.0 t1)
+                            (list 6 "recalled" 0.01 (+ t1 day)))
                 '(6)))
 
 (display "\nTest 11c: of nodes with one score, the newer connection comes first\n")

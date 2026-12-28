@@ -86,11 +86,13 @@
 
   ;; Check a list of expressions against a whitelist (list of allowed symbols).
   ;; Returns a list of violation records.
-  ;; A keyword the program binds is a violation whatever the whitelist says.
+  ;; A keyword the program binds, or a name it uses before its own definition
+  ;; of it, is a violation whatever the whitelist says.
   (define (check-expressions exprs whitelist)
-    (let-values (((unbound shadowed) (peg-collect exprs)))
+    (let-values (((unbound early shadowed) (peg-collect exprs whitelist)))
       (append
        (map (lambda (id) (make-wl-violation id 'shadows-keyword)) shadowed)
+       (map (lambda (id) (make-wl-violation id 'used-before-definition)) early)
        (filter (lambda (v) v)
                (map (lambda (id)
                       (if (memq id whitelist)

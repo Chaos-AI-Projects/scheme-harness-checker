@@ -142,6 +142,17 @@ check "a float countdown says why" "$(has 'may be a float')"
 run tests/cli/exact-countdown.ss
 check "an exact countdown is accepted" "$([ $rc = 0 ]; echo $?)"
 
+# HC-121: a definition used to license every use of its name, so these ran the
+# real system, #%directory-list, import and apply.
+for f in system primitive import apply; do
+  run tests/cli/early-$f.ss
+  check "early-$f is rejected" "$([ $rc = 1 ]; echo $?)"
+done
+run tests/cli/early-system.ss
+check "an early use says why" "$(has 'system (used-before-definition)')"
+run tests/cli/early-import.ss
+check "a definition of import says why" "$(has 'import (shadows-keyword)')"
+
 echo
 echo "Results: $pass passed, $fail failed"
 [ "$fail" = 0 ]

@@ -22,6 +22,8 @@ Ensures every function call in the program uses only approved procedures. Uses a
 - PEG-based tree walker extracts all call-site identifiers
 - Handles all scoping forms: `define`, `lambda`, `let`/`let*`/`letrec`/`letrec*`, `case-lambda`, `do`, named `let`, `guard`, `parameterize`
 - Forbidden form detection (`syntax-case`, `define-syntax`)
+- A top-level definition covers its own form and the forms after it, never an earlier one (HC-121). Chez evaluates a program form by form, so in `(system "ls") (define (system x) x)` the first form calls the real `system`. It is reported as `system (used-before-definition)`, and so is a use of a whitelisted name before the program redefines it. The body of an earlier procedure may still use a later name, unless Chez or the whitelist gives that name a meaning
+- A program may not bind a keyword, or a form that reaches outside the program, such as `import`, `module` or `$primitive`
 - Quoted forms correctly skipped
 
 ### Parameter Validation
@@ -80,6 +82,8 @@ Uses a **can-prove model**: functions must be positively proven terminating rath
 
 ## Known Limitations
 
+- **The run environment may add no names of its own**: a procedure may use a name defined later in the program when neither Chez nor the whitelist has that name. If the harness binds some other name in the environment it runs programs in, an earlier procedure could call the harness's version. So put every name the harness adds on the whitelist, or keep it out of that environment. The Tier A runner in `paper_eval` adds three test helpers that are not on it, and they are harmless.
+- **Redefining a built-in after using it is rejected**: a program whose helper named `filter` comes after the procedures that call it is rejected, although it would run. Moving the helper to the top is accepted. This turns away 8 of the stored evaluation programs that the checker accepted before.
 - **No value-range analysis**: The original Parameter Validation goal (#229) specified "valid value ranges" as a constraint type (e.g., `(vector-ref v idx)` where `idx` must be `0 ≤ idx < (vector-length v)`). The current implementation delivers arity checking and type checking but does not track numeric value ranges or bounds. This is a deliberate scope decision — interval analysis on LLM-generated code adds significant complexity for limited practical benefit given the target use case. This could be revisited as a future enhancement if needed.
 
 - **Context-insensitive control flow**: 0CFA merges every call of a function into one set of abstract values, so it can invent a call edge and reject a terminating program. kCFA (k ≥ 1) would remove such edges. Three known programs are rejected this way:

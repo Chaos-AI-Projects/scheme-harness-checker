@@ -254,6 +254,15 @@
       case guard parameterize set! quote begin if cond when unless and
       or define-syntax syntax-case syntax-rules else =>))
 
+  ;; Forms that reach a name or code outside the program: #%car reads as
+  ;; ($primitive car), and import can bring in anything. No program needs one
+  ;; as a name, so binding one is rejected like binding a keyword (HC-121).
+  ;; Other Chez syntax may be bound: walk-top's order rule covers it.
+  (define reaching-forms
+    '($primitive $system import import-only library top-level-program module
+      include alias eval-when meta-cond define-property let-syntax
+      letrec-syntax fluid-let-syntax foreign-procedure foreign-callable))
+
   ;; A name Chez gives syntax to. top-level-syntax? also holds for a
   ;; variable such as list.
   (define (chez-syntax? x)
@@ -261,28 +270,68 @@
          (top-level-syntax? x (scheme-environment))
          (not (top-level-bound? x (scheme-environment)))))
 
+  ;; A name with a meaning before the program runs: Chez's or the whitelist's.
+  ;; A harness may put no other name in the environment it runs a program in.
+  (define (outer-name? x whitelist)
+    (or (memq x whitelist)
+        (top-level-syntax? x (scheme-environment))
+        (top-level-bound? x (scheme-environment))))
+
+  ;; The name a (define ...) form defines, or #f.
+  (define (defined-name expr)
+    (and (pair? expr) (eq? (car expr) 'define) (pair? (cdr expr))
+         (let* ((target (cadr expr))
+                (name (if (pair? target) (car target) target)))
+           (and (symbol? name) name))))
+
+  (define (defined-names exprs)
+    (filter symbol? (map defined-name exprs)))
+
+  (define (begin-form? expr)
+    (and (pair? expr) (eq? (car expr) 'begin) (list? expr)))
+
+  (define (flatten-begins exprs)
+    (apply append
+           (map (lambda (e)
+                  (if (begin-form? e) (flatten-begins (cdr e)) (list e)))
+                exprs)))
+
   ;; Unbound identifiers only.
   (define (peg-collect-unbound exprs)
-    (let-values (((unbound shadowed) (peg-collect exprs)))
+    (let-values (((unbound early shadowed) (peg-collect exprs '())))
       unbound))
 
-  ;; Main entry point. Returns two deduplicated lists: the unbound
-  ;; identifiers, and the keywords the program binds.
-  (define (peg-collect exprs)
+  ;; Main entry point. Returns three deduplicated lists: the unbound
+  ;; identifiers, those used before the top-level definition that would bind
+  ;; them, and the keywords the program binds.
+  (define (peg-collect exprs whitelist)
     (let ((unbound '())
-          (shadowed '()))
+          (early '())
+          (shadowed '())
+          ;; Names defined by the top-level forms after the one being walked,
+          ;; and those of them a procedure in this form may refer to.
+          (later '())
+          (deferrable '()))
 
-      ;; Record an unbound reference
+      ;; Record a reference no binding covers. A later definition does not
+      ;; license it: when this form runs, the name still means what it meant
+      ;; outside the program (HC-121).
       (define (record-unbound! sym)
-        (set! unbound (cons sym unbound)))
+        (if (memq sym later)
+            (set! early (cons sym early))
+            (set! unbound (cons sym unbound))))
 
       ;; Extend env with names, recording any that is a keyword
       (define (bind names env)
         (for-each (lambda (n)
-                    (when (memq n keywords)
+                    (when (or (memq n keywords) (memq n reaching-forms))
                       (set! shadowed (cons n shadowed))))
                   names)
         (append names env))
+
+      ;; The environment of a procedure's body, which runs only when called
+      (define (bind-params names env)
+        (bind names (append deferrable env)))
 
       ;; Walk a single expression with the given environment
       (define (walk expr env)
@@ -317,7 +366,7 @@
                     (name (car sig))
                     (params (cdr sig))
                     (param-syms (extract-params params))
-                    (new-env (bind (cons name param-syms) env)))
+                    (new-env (bind-params (cons name param-syms) env)))
                (walk-body body-exprs new-env)))
 
             ((define-var)
@@ -331,7 +380,7 @@
              (let* ((formals (cadr form-desc))
                     (body-exprs (caddr form-desc))
                     (param-syms (extract-params formals))
-                    (new-env (bind param-syms env)))
+                    (new-env (bind-params param-syms env)))
                (walk-body body-exprs new-env)))
 
             ((named-let)
@@ -393,7 +442,7 @@
                     (let* ((params (car clause))
                            (body (cdr clause))
                            (param-syms (extract-params params))
-                           (new-env (bind param-syms env)))
+                           (new-env (bind-params param-syms env)))
                       (walk-body body new-env))))
                 clauses)))
 
@@ -508,23 +557,31 @@
             ((generic)
              (for-each (lambda (e) (walk e env)) (cadr form-desc))))))
 
-      ;; Walk a body collecting top-level defines for mutual visibility
+      ;; Walk a body, whose definitions are one mutually visible scope
       (define (walk-body exprs env)
-        (let* ((defined-names
-                (filter symbol?
-                        (map (lambda (expr)
-                               (if (and (pair? expr) (eq? (car expr) 'define))
-                                   (let ((rest (cdr expr)))
-                                     (cond
-                                       ((and (pair? rest) (pair? (car rest)))
-                                        (caar rest))
-                                       ((and (pair? rest) (symbol? (car rest)))
-                                        (car rest))
-                                       (else #f)))
-                                   #f))
-                             exprs)))
-               (body-env (append defined-names env)))
+        (let ((body-env (append (defined-names exprs) env)))
           (for-each (lambda (e) (walk e body-env)) exprs)))
+
+      ;; Walk top-level forms in the order Chez evaluates them, so a form sees
+      ;; the definitions up to its own. A name only the program has may also be
+      ;; used in the body of an earlier procedure, as mutual recursion needs.
+      ;; An outer name may not: Chez binds that use to the outer meaning. after
+      ;; holds the forms that follow the begin these came from.
+      (define (walk-top exprs env after)
+        (unless (null? exprs)
+          (let* ((form (car exprs))
+                 (rest (append (cdr exprs) after))
+                 (form-env (append (defined-names (list form)) env)))
+            (cond
+              ((begin-form? form)
+               (walk-top (cdr form) form-env rest))
+              (else
+               (set! later (defined-names (flatten-begins rest)))
+               (set! deferrable
+                     (filter (lambda (n) (not (outer-name? n whitelist)))
+                             (defined-names rest)))
+               (walk form form-env)))
+            (walk-top (cdr exprs) form-env after))))
 
       ;; Extract parameter symbols from formals
       (define (extract-params params)
@@ -536,10 +593,10 @@
           (else '())))
 
       ;; Run the walker
-      (walk-body exprs '())
+      (walk-top exprs '() '())
 
       ;; Return the deduplicated lists
-      (values (deduplicate unbound) (deduplicate shadowed))))
+      (values (deduplicate unbound) (deduplicate early) (deduplicate shadowed))))
 
   ;; Remove duplicates from a list of symbols
   (define (deduplicate syms)

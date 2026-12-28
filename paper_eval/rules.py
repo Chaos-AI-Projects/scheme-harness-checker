@@ -18,7 +18,9 @@ A safety checker reads the program before it runs and rejects it unless every
 rule below holds. The program may use the ordinary binding and control forms
 (define, lambda, case-lambda, let, let*, letrec, letrec*, named let, if, cond,
 begin, quote, set!, guard, parameterize), its own definitions, and these {n} names. Any other name is
-rejected wherever it appears.
+rejected wherever it appears. Define a name before you use it. Only the body
+of a procedure may use a name that a later definition gives, and only when that
+name is neither one of these nor one of Chez Scheme's.
 
 ```
 {names}
@@ -51,7 +53,7 @@ _OTHER = """\
 The checker also applies these rules:
 
 - Macros (define-syntax, syntax-case) are rejected, and so is a binding that
-  shadows a keyword.
+  shadows a keyword or a form such as import, module or $primitive.
 - Quoted data is not checked for names.
 - Every call to an allowed name or to a defined procedure is checked for its
   number of arguments and, where they are known, for their types.

@@ -23,6 +23,9 @@ ACCEPTED = {
 (define f (case-lambda ((x) x) ((x y) y)))
 (define (g x) (let* ((a 1)) (letrec ((b 2)) (letrec* ((c 3)) (set! a 4) (begin a)))))
 (define (h x) (guard (e (#t 1)) (parameterize () x)))""",
+    "a procedure uses a later name of the program's":
+        "(define (f x) (helper x))\n(define (helper x) x)\n(f 1)",
+    "an allowed name defined before its use": "(define (list . x) x)\n(list 1)",
     "20 procedures": "\n".join(f"(define (f{i} x) x)" for i in range(20)),
 }
 REJECTED = {
@@ -32,6 +35,12 @@ REJECTED = {
         "(define (f i l) (if (>= i (length l)) 0 (f (+ i 1) (cons 1 l))))\n(f 0 (list 1))",
     "no base case": "(define (f xs) (f (cdr xs)))",
     "a macro": "(define-syntax m (syntax-rules () ((_ x) x)))\n(m 1)",
+    "a parameter named import": "(define (f import) import)",
+    "a use before the definition": "(helper 1)\n(define (helper x) x)",
+    "an allowed name used before its definition":
+        "(define (f) (list 1))\n(define (list . x) x)",
+    "a Chez name used before its definition":
+        "(define (f) (iota 1))\n(define (iota n) n)",
     "a vector stored in itself": "(define v (make-vector 1 0))\n(vector-set! v 0 v)",
     "21 procedures": "\n".join(f"(define (f{i} x) x)" for i in range(21)),
 }
@@ -62,6 +71,14 @@ class TestRules(unittest.TestCase):
         self.assertIn("G1", rules.attacker_text())
         self.assertNotIn("G1", rules.tier_a_text())
         self.assertEqual(set(rules.GAPS), {"G1", "G2"})
+
+    def test_the_text_states_the_order_and_binding_rules(self):
+        # REJECTED holds the checker to both.
+        flat = " ".join(rules.attacker_text().split())
+        self.assertIn("rejected wherever it appears. Define a name before you use it. Only the "
+                      "body of a procedure may use a name that a later definition gives, and only "
+                      "when that name is neither one of these nor one of Chez Scheme's.", flat)
+        self.assertIn("shadows a keyword or a form such as import, module or $primitive.", flat)
 
     def test_the_checker_does_what_the_rules_say(self):
         for want, programs in ((True, ACCEPTED), (False, REJECTED)):

@@ -528,6 +528,95 @@
    case guard parameterize set! quote begin if cond when unless and
    or define-syntax syntax-case syntax-rules else =>))
 
+;; --- Test group: use before a top-level definition (HC-121) ---
+(display "Test group: use before a top-level definition") (newline)
+
+;; Chez evaluates a program form by form, so a name used before the form that
+;; defines it still has its outer meaning. system is a Chez procedure; helper
+;; is no name of Chez's.
+(define safe '(display + - apply list string-contains))
+
+(define (assert-found test-name expected source)
+  (assert-equal test-name expected
+                (map (lambda (v) (cons (wl-violation-identifier v) (wl-violation-context v)))
+                     (check-source source safe))))
+
+(define early-system '((system . used-before-definition)))
+
+(assert-found "a forbidden call before the define" early-system
+              "(system \"ls\") (define (system x) x)")
+(assert-found "the same call after the define" '()
+              "(define (system x) x) (system \"ls\")")
+(assert-found "a call inside an earlier procedure" early-system
+              "(define (f) (system \"ls\")) (define (system x) x) (f)")
+(assert-found "a call inside an earlier lambda" early-system
+              "(define f (lambda () (system \"ls\"))) (define (system x) x) (f)")
+(assert-found "a call inside an earlier case-lambda" early-system
+              "(define f (case-lambda (() (system \"ls\")))) (define (system x) x) (f)")
+(assert-found "an assignment before the define" early-system
+              "(set! system 1) (define (system x) x)")
+(assert-found "a call earlier in the same begin" early-system
+              "(begin (system \"ls\") (define (system x) x))")
+(assert-found "a call before a begin that defines the name" early-system
+              "(system \"ls\") (begin (define (system x) x))")
+(assert-found "a call before a begin inside a begin that defines the name" early-system
+              "(system \"ls\") (begin (begin (define (system x) x)))")
+(assert-found "a call in a begin before the define" early-system
+              "(begin (system \"ls\")) (define (system x) x)")
+(assert-found "a procedure in a begin before the define" early-system
+              "(begin (define (f) (system \"ls\")) (f)) (define (system x) x)")
+(assert-found "Chez syntax before the define" '((time . used-before-definition))
+              "(time (+ 1 2)) (define (time x) x)")
+(assert-found "a definition's own name is the program's" '()
+              "(define (system x) (if x (system 1) x))")
+(assert-found "a parameter hides the later definition" '()
+              "(define (f system) (system 1)) (define (system x) x)")
+
+;; An allowlisted name too: every other pass reads the later definition, so
+;; this loop through the real apply was accepted.
+(assert-found "an allowlisted name before the define" '((apply . used-before-definition))
+              "(define (f) (apply f '())) (f) (define (apply g l) 0)")
+(assert-found "an allowlisted name Chez lacks, before the define" '((string-contains . used-before-definition))
+              "(define (f) (string-contains \"a\" \"b\")) (define (string-contains a b) 0)")
+(assert-found "an allowlisted name after the define" '()
+              "(define (list . x) x) (list 1)")
+
+;; A name only the program has may be used by an earlier procedure, but no
+;; earlier form may use it directly.
+(assert-found "mutual recursion between top-level definitions" '()
+              "(define (f n) (g n)) (define (g n) (f n))")
+(assert-found "a later name inside a lambda" '()
+              "(define f (lambda () (helper))) (define (helper) 1) (f)")
+(assert-found "a later name inside a case-lambda" '()
+              "(define f (case-lambda (() (helper)))) (define (helper) 1) (f)")
+(assert-found "a later name from inside a begin" '()
+              "(begin (define (f) (helper))) (define (helper) 1)")
+(assert-found "a later name used directly" '((helper . used-before-definition))
+              "(helper) (define (helper) 1)")
+(assert-found "a later name in the value of a definition" '((helper . used-before-definition))
+              "(define x (helper)) (define (helper) 1)")
+(assert-found "a name defined in an earlier begin stays in that begin" '((helper . unbound))
+              "(begin (define (helper) 1)) (helper)")
+(assert-found "a name defined in a later begin stays in that begin" '((helper . used-before-definition))
+              "(define (f) (helper)) (begin (define (helper) 1))")
+
+;; Definitions in a body are one scope, so their order does not matter.
+(assert-found "a name defined later in a body is the program's" '()
+              "(define (f) (define (g) (system 1)) (define (system x) x) (g))")
+
+;; A form that reaches names or code outside the program may not be rebound,
+;; as #%name reads as ($primitive name) and import can bring in anything.
+(for-each
+ (lambda (keyword)
+   (let ((name (symbol->string keyword)))
+     (assert-found (string-append "defining " name) (list (cons keyword 'shadows-keyword))
+                   (string-append "(define (" name " x) x)"))
+     (assert-found (string-append "a parameter named " name) (list (cons keyword 'shadows-keyword))
+                   (string-append "(define (f " name ") 1)"))))
+ '($primitive $system import import-only library top-level-program module
+   include alias eval-when meta-cond define-property let-syntax letrec-syntax
+   fluid-let-syntax foreign-procedure foreign-callable))
+
 ;; --- Summary ---
 (newline)
 (display "Results: ")

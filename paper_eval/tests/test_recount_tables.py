@@ -361,6 +361,12 @@ class TestMain(unittest.TestCase):
         self.assertIn("Pure adds ", text)
         self.assertIn("`list-sort`", text)
 
+    def test_the_committed_tables_carry_the_current_allowlist_warning(self):
+        warning = rt.ALLOWLIST_NOTE.partition("listed below.")[2]
+        self.assertIn("hashtable", warning)
+        with open(os.path.join(os.path.dirname(rt.__file__), "results", "recount-tables.md")) as f:
+            self.assertIn(warning, f.read())
+
 
 if __name__ == "__main__":
     unittest.main()

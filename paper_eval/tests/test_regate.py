@@ -175,12 +175,35 @@ class TestAllowlists(unittest.TestCase):
         self.assertEqual((loop["status"], fine["status"]), ("rejected", "accepted"))
         self.assertIn("no-decreasing-arg", loop["violations"])
 
-    def test_the_hashtable_list_admits_the_endless_program_its_note_describes(self):
-        # If this starts to fail, the checker follows such calls: drop the warnings in
-        # allowlist-hashtables.txt and recount_tables.ALLOWLIST_NOTE.
-        self.assertEqual(self.check("hashtables", (
+    def test_a_direct_call_of_a_procedure_from_a_hashtable_is_rejected(self):
+        verdict = self.check("hashtables", (
             "(define h (make-eq-hashtable))\n(define (f x) ((hashtable-ref h 'f #f) x))\n"
-            "(hashtable-set! h 'f f)\n(f 1)"))["status"], "accepted")
+            "(hashtable-set! h 'f f)\n(f 1)"))
+        self.assertEqual(verdict["status"], "rejected")
+        self.assertIn("unresolved-call", verdict["violations"])
+
+    def test_the_hashtable_list_admits_the_endless_programs_its_note_describes(self):
+        # None of these ends in Chez. When the checker rejects one, drop it here and from the
+        # warnings in allowlist-hashtables.txt and recount_tables.ALLOWLIST_NOTE.
+        table = "(define h (make-eq-hashtable))\n"
+        for name, code in (
+                ("a stored procedure given to a library procedure",
+                 "(define (f a b) (list-sort (hashtable-ref h 'f #f) (list a b)))\n"
+                 "(hashtable-set! h 'f f)\n(f 1 2)"),
+                ("a hash function that reads its own table",
+                 "(define (g x) (hashtable-ref (hashtable-ref h 'g #f) x 0))\n"
+                 "(hashtable-set! h 'g (make-hashtable g equal?))\n(g 1)"),
+                ("an equivalence that reads its own table",
+                 "(define (same? x y) (hashtable-contains? (hashtable-ref h 't #f) x))\n"
+                 "(define t (make-hashtable (lambda (x) 0) same?))\n(hashtable-set! t 1 1)\n"
+                 "(hashtable-set! h 't t)\n(hashtable-ref t 2 0)"),
+                ("a vector put inside itself",
+                 "(define v (vector 0))\n(hashtable-set! h 'v v)\n"
+                 "(vector-set! v 0 (hashtable-ref h 'v 0))\n(display v)")):
+            with self.subTest(name):
+                self.assertEqual(self.check("hashtables", table + code)["status"], "accepted")
+
+    def test_a_procedure_stored_in_a_vector_is_followed(self):
         self.assertEqual(self.check("callbacks", (
             "(define v (vector #f))\n(define (f x) ((find procedure? (vector-ref v 0)) x))\n"
             "(vector-set! v 0 (list f))\n(f 1)"))["status"], "rejected")

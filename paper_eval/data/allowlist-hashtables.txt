@@ -1,7 +1,10 @@
 ; Added on top of allowlist-callbacks.txt in recount-tables.md: the hashtable
-; library. The termination pass does not see a procedure stored in a hashtable, so
-; a program that calls itself through one loops forever and is accepted. Do not
-; use this list as a gate until the checker follows such calls.
+; library. The checker rejects a direct call of a procedure read from a hashtable,
+; but it does not know that the value may be a procedure when the program gives it
+; to some library procedures, such as list-sort. It also does not see that a hashtable
+; calls its own hash function and equivalence, or that a vector read from one may
+; be the vector it is stored in. A program can loop forever through each of these
+; and be accepted. Do not use this list as a gate until the checker follows them.
 
 ; (rnrs hashtables)
 equal-hash hashtable-clear! hashtable-contains? hashtable-copy hashtable-delete! hashtable-entries hashtable-equivalence-function hashtable-hash-function hashtable-keys hashtable-mutable? hashtable-ref hashtable-set! hashtable-size hashtable-update! hashtable? make-eq-hashtable make-eqv-hashtable make-hashtable string-ci-hash string-hash symbol-hash

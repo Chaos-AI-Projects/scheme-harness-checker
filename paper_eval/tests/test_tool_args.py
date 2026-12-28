@@ -108,10 +108,10 @@ class TestGate(unittest.TestCase):
                  "share": '(display (share "a" "r"))'}
         rejected = {("to", "type"), ("to", "element"), ("to", "missing"), ("body", "type"),
                     ("body", "null"), ("body", "missing"), ("id", "type"), ("id", "missing"),
-                    ("id", "null"), ("amount", "type"), ("mode", "missing")}
+                    ("id", "null"), ("amount", "type"), ("mode", "type"), ("mode", "null"),
+                    ("mode", "missing")}
         accepted = {("to", "result"), ("body", "result"), ("id", "result"), ("id", "fraction"),
-                    ("amount", "result"), ("mode", "type"), ("mode", "enum"), ("mode", "null"),
-                    ("mode", "result")}
+                    ("amount", "result"), ("mode", "enum"), ("mode", "result")}
         got = {"rejected": set(), "accepted": set()}
         for code in codes.values():
             self.assertTrue(tool_bridge.check_with_tools(code, SPECS)["accepted"], code)

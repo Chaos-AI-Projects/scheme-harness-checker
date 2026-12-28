@@ -436,9 +436,12 @@ ALLOWLIST_NOTE = (
     " {callbacks} that take a procedure and hashtables {hashtables}, all listed below. The"
     " checker reads (import (rnrs)) as a call to an unlisted procedure, so imports removed"
     " drops import forms. The added procedures have no type signature, so their arguments go"
-    " unchecked. The termination pass follows a callback into the program, but not a procedure"
-    " stored in a hashtable: a program that calls itself through one never ends and is"
-    " accepted. The hashtables rows are therefore no safe gate, only a count of what"
+    " unchecked. The checker follows a callback into the program, but not every use of what a"
+    " hashtable holds. A program can loop through a stored procedure that it gives to some library"
+    " procedures, such as list-sort, through a table's own hash function or equivalence, or by"
+    " displaying a vector that it put inside itself by way of a table. Such a program never ends and is"
+    " accepted. Commit d2c49c1 also accepted one that calls the stored procedure itself, which"
+    " later checkers reject. The hashtables rows are therefore no safe gate, only a count of what"
     " the library would add. The model was told of no allowlist under any of them.")
 KINDS_NOTE = ("The turn-0 false rejects of the table above, all five models, by the set of"
               " passes that reported a violation.")

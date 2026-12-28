@@ -549,8 +549,8 @@ rejects that reported only an allowlist violation fall from 89 to 35, and reject
 termination rise from 72 to 93.
 
 Adding hashtable procedures would lower the rate further, but the result would not be a safe gate.
-The termination pass does not follow a procedure stored in a hashtable, so a program that calls
-itself through one would be accepted.
+The checker does not follow every use of a procedure stored in a hashtable, so a program that calls
+itself through one can be accepted.
 
 ### 4.6 The exact-number rule applied to the stored runs
 

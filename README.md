@@ -23,6 +23,8 @@ Ensures every function call in the program uses only approved procedures. Uses a
 - Handles all scoping forms: `define`, `lambda`, `let`/`let*`/`letrec`/`letrec*`, `case-lambda`, `do`, named `let`, `guard`, `parameterize`
 - Forbidden form detection (`syntax-case`, `define-syntax`)
 - A top-level definition covers its own form and the forms after it, never an earlier one (HC-121). Chez evaluates a program form by form, so in `(system "ls") (define (system x) x)` the first form calls the real `system`. It is reported as `system (used-before-definition)`, and so is a use of a whitelisted name before the program redefines it. The body of an earlier procedure may still use a later name, unless Chez or the whitelist gives that name a meaning
+- A program may `set!` only a name it binds itself (HC-123). Chez refuses to assign its own names, but a name the harness supplies, such as `string-contains` or a tool, is an ordinary variable, and every pass reads it as the harness's procedure. So `(set! string-contains h)` is reported as `string-contains (assigned-not-defined)`, unless the program defines `string-contains` first. A definition inside a `begin` counts only within that `begin`
+- A definition may stand only at the top level, directly in a body, or in a `begin` there (HC-123). Chez expands `(and X)`, `(or X)` and an `else` clause to `X` itself, so `(and (define (cdr x) x))` rebinds `cdr` for the whole program. It is reported as `cdr (misplaced-definition)`
 - A program may not bind a keyword, or a form that reaches outside the program, such as `import`, `module` or `$primitive`
 - Quoted forms correctly skipped
 

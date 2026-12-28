@@ -284,6 +284,9 @@
                 (name (if (pair? target) (car target) target)))
            (and (symbol? name) name))))
 
+  (define (definition? expr)
+    (and (pair? expr) (eq? (car expr) 'define)))
+
   (define (defined-names exprs)
     (filter symbol? (map defined-name exprs)))
 
@@ -298,16 +301,19 @@
 
   ;; Unbound identifiers only.
   (define (peg-collect-unbound exprs)
-    (let-values (((unbound early shadowed) (peg-collect exprs '())))
+    (let-values (((unbound early shadowed assigned misplaced) (peg-collect exprs '())))
       unbound))
 
-  ;; Main entry point. Returns three deduplicated lists: the unbound
+  ;; Main entry point. Returns five deduplicated lists: the unbound
   ;; identifiers, those used before the top-level definition that would bind
-  ;; them, and the keywords the program binds.
+  ;; them, the keywords the program binds, the whitelisted names it
+  ;; assigns without binding them, and the names it defines outside a body.
   (define (peg-collect exprs whitelist)
     (let ((unbound '())
           (early '())
           (shadowed '())
+          (assigned '())
+          (misplaced '())
           ;; Names defined by the top-level forms after the one being walked,
           ;; and those of them a procedure in this form may refer to.
           (later '())
@@ -321,6 +327,14 @@
             (set! early (cons sym early))
             (set! unbound (cons sym unbound))))
 
+      ;; Record a set! of a name no binding covers. The other passes read a
+      ;; whitelisted name as the procedure the harness supplies, so the program
+      ;; may not change what it means (HC-123).
+      (define (record-assigned! sym)
+        (if (and (memq sym whitelist) (not (memq sym later)))
+            (set! assigned (cons sym assigned))
+            (record-unbound! sym)))
+
       ;; Extend env with names, recording any that is a keyword
       (define (bind names env)
         (for-each (lambda (n)
@@ -333,8 +347,20 @@
       (define (bind-params names env)
         (bind names (append deferrable env)))
 
-      ;; Walk a single expression with the given environment
+      ;; Walk an expression. A definition is none: Chez expands (and X), (or X)
+      ;; and an else clause to X itself, so a define there rebinds its name for
+      ;; the forms around it, and no pass looks for one there (HC-123).
       (define (walk expr env)
+        (cond
+          ((definition? expr)
+           (set! misplaced (cons (or (defined-name expr) 'define) misplaced))
+           (walk-form expr env))
+          ((begin-form? expr)
+           (for-each (lambda (e) (walk e env)) (cdr expr)))
+          (else (walk-form expr env))))
+
+      ;; Walk a form that stands where a definition may
+      (define (walk-form expr env)
         (cond
           ((symbol? expr)
            (unless (memq expr env)
@@ -508,7 +534,7 @@
                   (when (pair? clause)
                     (walk-cond-clause clause new-env)))
                 clauses)
-               (for-each (lambda (e) (walk e env)) body-exprs)))
+               (for-each (lambda (e) (walk-form e env)) body-exprs)))
 
             ((parameterize-form)
              (let* ((bindings (cadr form-desc))
@@ -525,7 +551,7 @@
                    (val (caddr form-desc)))
                (when (symbol? target)
                  (unless (memq target env)
-                   (record-unbound! target)))
+                   (record-assigned! target)))
                (walk val env)))
 
             ((quote-form) (values))
@@ -560,7 +586,7 @@
       ;; Walk a body, whose definitions are one mutually visible scope
       (define (walk-body exprs env)
         (let ((body-env (append (defined-names exprs) env)))
-          (for-each (lambda (e) (walk e body-env)) exprs)))
+          (for-each (lambda (e) (walk-form e body-env)) exprs)))
 
       ;; Walk top-level forms in the order Chez evaluates them, so a form sees
       ;; the definitions up to its own. A name only the program has may also be
@@ -580,7 +606,7 @@
                (set! deferrable
                      (filter (lambda (n) (not (outer-name? n whitelist)))
                              (defined-names rest)))
-               (walk form form-env)))
+               (walk-form form form-env)))
             (walk-top (cdr exprs) form-env after))))
 
       ;; Extract parameter symbols from formals
@@ -596,7 +622,8 @@
       (walk-top exprs '() '())
 
       ;; Return the deduplicated lists
-      (values (deduplicate unbound) (deduplicate early) (deduplicate shadowed))))
+      (values (deduplicate unbound) (deduplicate early) (deduplicate shadowed)
+              (deduplicate assigned) (deduplicate misplaced))))
 
   ;; Remove duplicates from a list of symbols
   (define (deduplicate syms)

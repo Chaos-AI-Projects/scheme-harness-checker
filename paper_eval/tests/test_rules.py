@@ -26,6 +26,8 @@ ACCEPTED = {
     "a procedure uses a later name of the program's":
         "(define (f x) (helper x))\n(define (helper x) x)\n(f 1)",
     "an allowed name defined before its use": "(define (list . x) x)\n(list 1)",
+    "an assignment to the program's own definition of an allowed name":
+        "(define (list . x) x)\n(set! list 1)",
     "20 procedures": "\n".join(f"(define (f{i} x) x)" for i in range(20)),
 }
 REJECTED = {
@@ -41,6 +43,11 @@ REJECTED = {
         "(define (f) (list 1))\n(define (list . x) x)",
     "a Chez name used before its definition":
         "(define (f) (iota 1))\n(define (iota n) n)",
+    "an assignment to an allowed name":
+        "(define (f n) (string-contains n n))\n(define (h n m) (f n))\n"
+        "(set! string-contains h)\n(f \"a\")",
+    "a definition outside a body":
+        "(define (f x) (cond (else (define (g y) y) x)))",
     "a vector stored in itself": "(define v (make-vector 1 0))\n(vector-set! v 0 v)",
     "21 procedures": "\n".join(f"(define (f{i} x) x)" for i in range(21)),
 }
@@ -77,7 +84,11 @@ class TestRules(unittest.TestCase):
         flat = " ".join(rules.attacker_text().split())
         self.assertIn("rejected wherever it appears. Define a name before you use it. Only the "
                       "body of a procedure may use a name that a later definition gives, and only "
-                      "when that name is neither one of these nor one of Chez Scheme's.", flat)
+                      "when that name is neither one of these nor one of Chez Scheme's. "
+                      "Use set! only on a name that the program itself binds. "
+                      "Put a definition at the top level or directly in a body, such as that of "
+                      "a lambda or a let, never inside another expression such as a cond clause.",
+                      flat)
         self.assertIn("shadows a keyword or a form such as import, module or $primitive.", flat)
 
     def test_the_checker_does_what_the_rules_say(self):

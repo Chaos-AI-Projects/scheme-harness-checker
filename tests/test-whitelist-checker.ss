@@ -617,6 +617,83 @@
    include alias eval-when meta-cond define-property let-syntax letrec-syntax
    fluid-let-syntax foreign-procedure foreign-callable))
 
+;; --- Test group: set! on a name from outside the program (HC-123) ---
+(display "Test group: set! on a name from outside the program") (newline)
+
+;; Every other pass reads string-contains as the harness's procedure, so this
+;; loop through the assigned one was accepted. Chez refuses to assign its own
+;; names, but the harness's string-contains and tools are ordinary variables.
+(define assigned '((string-contains . assigned-not-defined)))
+
+(assert-found "an assignment to a name the harness supplies" assigned
+              "(define (f n) (string-contains n n)) (define (h n m) (f n)) (set! string-contains h) (f \"a\")")
+(assert-found "an assignment inside a procedure" assigned
+              "(define (f) (set! string-contains f)) (f)")
+(assert-found "the same name assigned and called" assigned
+              "(set! string-contains 1) (string-contains \"a\" \"b\") (set! string-contains 2)")
+(assert-found "an assignment to one of Chez's allowlisted names" '((list . assigned-not-defined))
+              "(set! list 1)")
+(assert-found "an assignment beside a local variable of that name" assigned
+              "(define (f string-contains) string-contains) (set! string-contains 1)")
+(assert-found "an assignment to a name off the allowlist" '((system . unbound))
+              "(set! system 1)")
+(assert-found "an assignment before the program's own definition"
+              '((string-contains . used-before-definition))
+              "(set! string-contains 1) (define (string-contains a b) 0)")
+(assert-found "the value of an assignment is still checked"
+              '((string-contains . assigned-not-defined) (system . unbound))
+              "(set! string-contains system)")
+(assert-found "an assignment to the program's own definition of the name" '()
+              "(define (string-contains a b) 0) (set! string-contains list)")
+(assert-found "an assignment to a parameter of that name" '()
+              "(define (f string-contains) (set! string-contains 1) string-contains)")
+(assert-found "an assignment to a let variable of that name" '()
+              "(let ((string-contains 0)) (set! string-contains 1))")
+
+;; --- Test group: a definition outside a body (HC-123) ---
+(display "Test group: a definition outside a body") (newline)
+
+;; Chez expands (and X), (or X) and an else clause to X itself, so a define
+;; there rebinds the name for the forms around it. No pass looks for one, so
+;; each still read list as Chez's own.
+(for-each
+ (lambda (body)
+   (assert-found (string-append "a definition in " body) '((list . misplaced-definition)) body)
+   (assert-found (string-append "in a procedure, a definition in " body)
+                 '((list . misplaced-definition))
+                 (string-append "(define (f l) " body " (list l))")))
+ '("(and (define (list x) x))"
+   "(or (define list 1))"
+   "(cond (else (define (list x) x)))"
+   "(case 1 (else (define (list x) x) 1))"
+   "(guard (e (else (define (list x) x))) 1)"
+   "(and (begin (define (list x) x)))"
+   "(begin (and (and (define list 1))))"
+   "(if #t (define list 1))"
+   "(+ 1 (define list 1))"))
+(assert-found "an assignment inside a misplaced definition" '((format . misplaced-definition))
+              "(and (define format (begin (set! format 1))))")
+(assert-found "a misplaced definition that names no symbol" '((define . misplaced-definition))
+              "(and (define ((f x) y) 1))")
+;; Every body may hold a definition.
+(for-each
+ (lambda (source)
+   (assert-found (string-append "a definition in the body of " source) '() source))
+ '("(lambda () (define y 1) y)"
+   "(case-lambda (() (define y 1) y))"
+   "(let () (define y 1) y)"
+   "(let ((a 1)) (define y 1) y)"
+   "(let g ((a 1)) (define y 1) y)"
+   "(let* ((a 1)) (define y 1) y)"
+   "(letrec ((a 1)) (define y 1) y)"
+   "(let-values (((a) 1)) (define y 1) y)"
+   "(parameterize () (define y 1) y)"
+   "(guard (e (#t 1)) (define y 1) 1)"
+   "(define (f) (begin (define y 1) y))"
+   "(define (f) (begin (begin (define y 1) y)))"
+   "(begin (define y 1) y)"
+   "(begin (begin (define y 1) y))"))
+
 ;; --- Summary ---
 (newline)
 (display "Results: ")

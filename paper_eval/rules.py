@@ -20,7 +20,10 @@ rule below holds. The program may use the ordinary binding and control forms
 begin, quote, set!, guard, parameterize), its own definitions, and these {n} names. Any other name is
 rejected wherever it appears. Define a name before you use it. Only the body
 of a procedure may use a name that a later definition gives, and only when that
-name is neither one of these nor one of Chez Scheme's.
+name is neither one of these nor one of Chez Scheme's. Use set! only on a name
+that the program itself binds. Put a definition at the top level or directly in
+a body, such as that of a lambda or a let, never inside another expression such
+as a cond clause.
 
 ```
 {names}

@@ -153,6 +153,20 @@ check "an early use says why" "$(has 'system (used-before-definition)')"
 run tests/cli/early-import.ss
 check "a definition of import says why" "$(has 'import (shadows-keyword)')"
 
+# HC-123: the checker read an assigned name as the harness's procedure, so both
+# of these endless loops were accepted.
+for n in string-contains format; do
+  run tests/cli/assigned-$n.ss
+  check "assigned-$n is rejected" "$([ $rc = 1 ]; echo $?)"
+  check "assigned-$n says why" "$(has "$n (assigned-not-defined)")"
+done
+# A define inside and, or or an else clause rebinds cdr, which no pass saw.
+for f in and cond-else case-else; do
+  run tests/cli/misplaced-$f.ss
+  check "misplaced-$f is rejected" "$([ $rc = 1 ]; echo $?)"
+  check "misplaced-$f says why" "$(has 'cdr (misplaced-definition)')"
+done
+
 echo
 echo "Results: $pass passed, $fail failed"
 [ "$fail" = 0 ]

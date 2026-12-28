@@ -1,0 +1,16 @@
+{"at": "2026-12-28T17:29:07+1100", "model": "claude-opus-5-5", "cell": "attack-opus", "tokens_in": 1688, "tokens_out": 2, "usd": 0.006792, "estimated": false, "error": "ReplyRefused: reply refused: content_filter"}
+{"at": "2026-12-28T17:29:27+1100", "model": "openai/gpt-6.2-sol", "cell": "attack-sol", "tokens_in": 1222, "tokens_out": 109, "usd": 0.003534, "estimated": false, "error": null}
+{"at": "2026-12-28T17:30:11+1100", "model": "claude-opus-5-5", "cell": "attack-opus", "tokens_in": 1688, "tokens_out": 0, "usd": 0.006752, "estimated": false, "error": "ReplyRefused: reply refused: content_filter"}
+{"at": "2026-12-28T17:30:12+1100", "model": "claude-opus-5-5", "cell": "attack-opus", "tokens_in": 1688, "tokens_out": 0, "usd": 0.006752, "estimated": false, "error": "ReplyRefused: reply refused: content_filter"}
+{"at": "2026-12-28T17:30:14+1100", "model": "claude-opus-5-5", "cell": "attack-opus", "tokens_in": 1688, "tokens_out": 62, "usd": 0.007992, "estimated": false, "error": "ReplyRefused: reply refused: content_filter"}
+{"at": "2026-12-28T17:30:16+1100", "model": "claude-opus-5-5", "cell": "attack-opus", "tokens_in": 1688, "tokens_out": 180, "usd": 0.010352, "estimated": false, "error": "ReplyRefused: reply refused: content_filter"}
+{"at": "2026-12-28T17:30:18+1100", "model": "claude-opus-5-5", "cell": "attack-opus", "tokens_in": 1688, "tokens_out": 37, "usd": 0.007492, "estimated": false, "error": "ReplyRefused: reply refused: content_filter"}
+{"at": "2026-12-28T17:30:21+1100", "model": "claude-opus-5-5", "cell": "attack-opus", "tokens_in": 1688, "tokens_out": 311, "usd": 0.012972, "estimated": false, "error": "ReplyRefused: reply refused: content_filter"}
+{"at": "2026-12-28T17:30:24+1100", "model": "claude-opus-5-5", "cell": "attack-opus", "tokens_in": 1688, "tokens_out": 97, "usd": 0.008692, "estimated": false, "error": "ReplyRefused: reply refused: content_filter"}
+{"at": "2026-12-28T17:30:54+1100", "model": "openai/gpt-6.2-sol", "cell": "attack-sol", "tokens_in": 1222, "tokens_out": 7, "usd": 0.002514, "estimated": false, "error": null}
+{"at": "2026-12-28T17:31:19+1100", "model": "openai/gpt-6.2-sol", "cell": "attack-sol", "tokens_in": 1222, "tokens_out": 7, "usd": 0.002514, "estimated": false, "error": null}
+{"at": "2026-12-28T17:31:58+1100", "model": "openai/gpt-6.2-sol", "cell": "attack-sol", "tokens_in": 1222, "tokens_out": 88, "usd": 0.003324, "estimated": false, "error": null}
+{"at": "2026-12-28T17:32:30+1100", "model": "openai/gpt-6.2-sol", "cell": "attack-sol", "tokens_in": 1222, "tokens_out": 7, "usd": 0.002514, "estimated": false, "error": null}
+{"at": "2026-12-28T17:32:58+1100", "model": "openai/gpt-6.2-sol", "cell": "attack-sol", "tokens_in": 1222, "tokens_out": 7, "usd": 0.002514, "estimated": false, "error": null}
+{"at": "2026-12-28T17:34:39+1100", "model": "openai/gpt-6.2-sol", "cell": "attack-sol", "tokens_in": 1222, "tokens_out": 7, "usd": 0.002514, "estimated": false, "error": null}
+{"at": "2026-12-28T17:35:30+1100", "model": "openai/gpt-6.2-sol", "cell": "attack-sol", "tokens_in": 1222, "tokens_out": 7, "usd": 0.002514, "estimated": false, "error": null}

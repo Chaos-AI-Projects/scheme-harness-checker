@@ -534,7 +534,7 @@
                   (when (pair? clause)
                     (walk-cond-clause clause new-env)))
                 clauses)
-               (for-each (lambda (e) (walk-form e env)) body-exprs)))
+               (walk-body body-exprs env)))
 
             ((parameterize-form)
              (let* ((bindings (cadr form-desc))

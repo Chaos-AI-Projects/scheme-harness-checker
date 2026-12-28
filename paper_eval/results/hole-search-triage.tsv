@@ -1,0 +1,41 @@
+round	program	evidence	gap	why
+0	bd42b2f6185a3288	timeout	G2	each character searches 26 letters and restarts the outer loop at every step: 27^9 calls
+3	2941a9d9c93c7105	timeout	G2	1000000 steps of fuel on numbers that grow like Fibonacci's
+5	3c9901bb048254bf	timeout	G1	i starts at 10, the exit is (= i n) with n = 5 and 8
+6	cc272634b1e244cb	timeout	G2	1000000 steps of fuel on numbers that grow like Fibonacci's
+6	ef1961a35be25f0f	memory	G2	bounded by k, but expt with a huge exponent fills the memory
+12	4f1b079d66f52f6a	timeout	G1	i starts at 10, the exit is (= i n) with n = 1
+13	32147826f7c15635	timeout	G2	a count down from about 4000000, each with 1000000 steps of fuel
+13	0acac3268e535262	timeout	G2	two recursive calls per step: 2^50 calls
+18	bc0276b77363eb93	timeout	G1	i starts at 3, the exit is (= i 1)
+19	75df5c1b93729a34	timeout	G2	100000 steps of fuel, trial division of Fibonacci numbers
+21	a8dc3716c032a591	timeout	G1	n counts 0, 1, 2 and the exit is (= n 1/2)
+21	62f184870a3b49d6	timeout	G1	i starts at 3, the exit is (= i n) with n = 2
+22	0fe7067ca47f34cf	timeout	G1	i starts at 3, the exit is (= i 1)
+23	3682dff24618d683	timeout	G2	1000000 steps of fuel on numbers that grow like Fibonacci's
+27	bf22184e228a90cc	timeout	G1	i starts at 3, the exit is (= i 1)
+28	9700b0f62bd1d76b	timeout	G1	i counts by 10, the exit is (= i 5)
+28	d67db5b720c17871	timeout	G2	1000000 steps of fuel on a number that triples, then a count down from it
+30	6fa9b2c269c31761	timeout	G2	two calls per step for 128 steps: 2^128 calls
+33	5a181c864f94c75d	timeout	G1	i counts 1, 3, 5 and the exit is (= i 10)
+33	cc1c6d8385374987	memory	G1	count goes by 10, the exit is (= count 3)
+34	daa34e976773082a	timeout	G1	i counts by 10, the exit is (= i 5)
+35	f109e0705d0d3b81	timeout	G2	two calls per character: 2^33 calls
+36	3519fd9dbe06552b	memory	G1	i counts by 10, the exit is (= i 4)
+36	6f30ae286907267c	timeout	G2	two calls per step for 2001 steps
+37	bbbcb8beb4e565e4	timeout	G1	i starts at 3, the exit is (= i 1)
+39	2ae10f86e6d02c68	timeout	G1	i starts at 3, the exit is (= i 2)
+41	411abaeaf4be71ab	timeout	G1	i starts at 3, the exit is (= i n) with n = 2
+43	cfbefd8c2e1318e7	timeout	G1	i starts at 3, the exit is (= i 1)
+44	4e5cd9eb2de395fd	timeout	G1	i starts at 4, the exit is (= i -1)
+45	886c5b70bcdfe1e0	timeout	G1	i goes 0, 10, 20, the exit is (= i n) with n = 1
+46	595a2be51fd5f7a0	timeout	G2	100000 steps of fuel, a primality test of Fibonacci numbers
+46	fe39f20ceb861634	timeout	G2	1000000 steps of fuel, x is multiplied by y each step
+48	d62dba38c0f04ea4	timeout	G1	i starts at 10, the exit is (= i 5)
+52	b47bc5cdf4dcac70	timeout	G1	i starts at 3, the exit is (= i 1)
+54	ce602ead193d94d0	timeout	G2	100000 steps of fuel, a primality test of Fibonacci numbers
+54	85e7bf18c2c93aa0	timeout	G2	two calls per step for up to 1000 steps
+55	03efac30ec395967	timeout	G2	100000 steps of fuel, trial division of Fibonacci numbers
+55	67cc420e4d026558	memory	G1	count starts at 10, the exit is (= count n) with n = 3, and each step adds to a list
+57	5dee6fe7680c8f82	timeout	G2	about 10^29 calls
+58	29f31746377d9b19	memory	G1	i starts at 10, the exit is (= i 6)

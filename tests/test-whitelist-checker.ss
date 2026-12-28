@@ -688,11 +688,16 @@
    "(letrec ((a 1)) (define y 1) y)"
    "(let-values (((a) 1)) (define y 1) y)"
    "(parameterize () (define y 1) y)"
-   "(guard (e (#t 1)) (define y 1) 1)"
+   "(guard (e (#t 1)) (define y 1) y)"
+   "(guard (e (#t 0)) (define max 0) (set! max 1) max)"
    "(define (f) (begin (define y 1) y))"
    "(define (f) (begin (begin (define y 1) y)))"
    "(begin (define y 1) y)"
    "(begin (begin (define y 1) y))"))
+
+;; A guard's clauses are outside its body.
+(assert-found "a guard clause does not see the body's definitions" '((y . unbound))
+              "(guard (e (#t y)) (define y 1) y)")
 
 ;; --- Summary ---
 (newline)

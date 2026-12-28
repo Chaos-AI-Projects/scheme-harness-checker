@@ -332,8 +332,11 @@ libsqlite3 loads on the first `sqlite-open`. The lookup order:
 3. The newest `/nix/store/<hash>-sqlite-<version>/lib/libsqlite3.so.0`.
 
 ### `(scheme-agent graph-store)`
-The graph memory's store. Nodes never change except for their description, and
-edges carry a weight that halves every 30 days since it was last strengthened.
+The graph memory's store. Nodes never change except for their description.
+Edges carry a weight. Only a `follows` edge, which joins a step to the one
+before it, fades: its weight halves every 30 days since it was last
+strengthened. Every other edge keeps its weight for good. When a search follows
+a node's strongest edges, the newer of two edges of similar weight goes first.
 
 - `(make-graph-store path)` — open or create the graph at `path`, or in memory for `":memory:"`
 - `(graph-store-add-node! g kind body [at [source]])` — returns the new node's id; `source` is the

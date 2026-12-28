@@ -36,10 +36,12 @@
 ;; since, and it is kept in the file because a process may end in the
 ;; middle of one.
 ;;
-;; Edges carry a weight that decays at read time, halving every
-;; graph-half-life seconds since the edge was last strengthened. Adding
-;; an edge that exists strengthens it from its decayed weight. Nothing is
-;; deleted by decay.
+;; Edges carry a weight. A connection once made stays: only a follows edge,
+;; which says no more than that one step came after another, fades. Its
+;; weight halves at read time for every graph-half-life seconds since it was
+;; last strengthened, and nothing is deleted by that. Adding an edge that
+;; exists strengthens it from the weight it reads as. Of two edges of
+;; similar weight, a spread prefers the newer.
 
 (library (scheme-agent graph-store)
   (export make-graph-store
@@ -55,7 +57,6 @@
           graph-store-edge-weight
           graph-store-search
           graph-store-spread
-          (rename (by-score graph-store-by-score))
           graph-store-set-groups!
           graph-store-summaries
           graph-store-members
@@ -372,17 +373,22 @@
                  (list text id))))))
 
   ;; -------------------------------------------------------------------------
-  ;; Edges and decay
+  ;; Edges
   ;; -------------------------------------------------------------------------
 
-  ;; weight halved for every graph-half-life seconds from since to t. A
-  ;; clock behind since leaves the weight as it is.
-  (define (graph-decayed-weight weight since t)
-    (* weight (expt 2.0 (- (/ (max 0 (- t since)) graph-half-life)))))
+  ;; What an edge of this kind and stored weight weighs at time t. A follows
+  ;; edge is halved for every graph-half-life seconds from since to t, and a
+  ;; clock behind since leaves it as it is. Any other keeps its weight.
+  (define (graph-decayed-weight kind weight since t)
+    (if (string=? kind "follows")
+        (* weight (expt 2.0 (- (/ (max 0 (- t since)) graph-half-life))))
+        weight))
 
-  ;; Adds weight to the edge src -> dst of this kind, starting from its
-  ;; decayed weight at time at, or writes the edge when it is new. A
-  ;; revises edge also empties the summaries over the note it hides.
+  ;; Adds weight to the edge src -> dst of this kind, starting from the
+  ;; weight it reads as at time at, or writes the edge when it is new. The edge's
+  ;; time is when it was first written, except that a follows edge, which
+  ;; fades from it, takes the time of its last strengthening. A revises edge
+  ;; also empties the summaries over the note it hides.
   (define graph-store-add-edge!
     (case-lambda
       ((g src dst kind weight) (graph-store-add-edge! g src dst kind weight (now)))
@@ -391,6 +397,8 @@
          (error 'graph-store-add-edge! "unknown edge kind" kind))
        (unless (and (real? weight) (finite? weight) (> weight 0))
          (error 'graph-store-add-edge! "weight must be positive and finite" weight))
+       (unless (real? at)
+         (error 'graph-store-add-edge! "time must be a number of seconds" at))
        (let ((db (graph-db g)))
          (call-with-sqlite-transaction db
            (lambda ()
@@ -399,18 +407,19 @@
                            (list src dst kind)))
                     (old-w (if (pair? old) (vector-ref (car old) 0) 0.0))
                     (old-at (if (pair? old) (vector-ref (car old) 1) at))
-                    ;; Both weights are brought to the later of the two
-                    ;; times, so a strengthening dated before the edge's
-                    ;; clock (an import, a clock stepped back) adds its
-                    ;; decayed weight and never rewinds the clock.
-                    (t (max at old-at)))
+                    ;; Both weights of a follows edge are brought to the
+                    ;; later of the two times, so a strengthening dated
+                    ;; before the edge's clock (an import, a clock stepped
+                    ;; back) adds its decayed weight and never rewinds the
+                    ;; clock.
+                    (t (if (string=? kind "follows") (max at old-at) old-at)))
                (sqlite-run db
                  "INSERT INTO edge (src, dst, kind, weight, at) VALUES (?, ?, ?, ?, ?)
                   ON CONFLICT (src, dst, kind) DO UPDATE SET weight = excluded.weight,
                                                              at = excluded.at"
                  (list src dst kind
-                       (inexact (+ (graph-decayed-weight old-w old-at t)
-                                   (graph-decayed-weight weight at t)))
+                       (inexact (+ (graph-decayed-weight kind old-w old-at t)
+                                   (graph-decayed-weight kind weight at t)))
                        t)))
              (when (string=? kind "revises") (empty-summaries! db dst))))))))
 
@@ -427,7 +436,7 @@
                             (dst = ?1 OR dst IN (SELECT dst FROM edge WHERE src = ?1 AND kind = 'result_of'))))"
       (list note)))
 
-  ;; The decayed weight of the edge src -> dst of this kind at time t, or
+  ;; What the edge src -> dst of this kind weighs at time t, or
   ;; #f when there is no such edge.
   (define graph-store-edge-weight
     (case-lambda
@@ -437,7 +446,7 @@
                      "SELECT weight, at FROM edge WHERE src = ? AND dst = ? AND kind = ?"
                      (list src dst kind))))
          (and (pair? rows)
-              (graph-decayed-weight (vector-ref (car rows) 0) (vector-ref (car rows) 1) t))))))
+              (graph-decayed-weight kind (vector-ref (car rows) 0) (vector-ref (car rows) 1) t))))))
 
   ;; -------------------------------------------------------------------------
   ;; Search and spreading
@@ -473,38 +482,65 @@
                          ORDER BY bm25(node_fts), rowid LIMIT ?"
                         (list q (max k 0))))))))))
 
-  ;; The graph-spread-fanout neighbours of id with the strongest decayed
-  ;; weight at time t, edges walked both ways, as (neighbour . weight).
-  ;; Two edges to one neighbour count once, at the stronger weight. A
-  ;; neighbour for which (skip? neighbour) holds takes no place.
+  ;; The step of a weight on a scale where each step is 10% above the last.
+  ;; Weights of one step count as similar. Steps, not a test of each pair,
+  ;; because pairs within 10% do not chain into one order. A step is centred
+  ;; on its power of 1.1, so a follows edge up to two days old still counts as
+  ;; similar to an unfaded edge of weight 1.
+  (define (weight-step w) (round (/ (log w) (log 1.1))))
+
+  ;; An order on entries (id value . time): the higher (key value) first,
+  ;; then the newer time, then the smaller id.
+  (define (newer-first key)
+    (lambda (a b)
+      (let ((ka (key (cadr a))) (kb (key (cadr b)))
+            (ta (cddr a)) (tb (cddr b)))
+        (or (> ka kb)
+            (and (= ka kb)
+                 (or (> ta tb)
+                     (and (= ta tb) (< (car a) (car b)))))))))
+
+  ;; Of two (value . time), the one of higher value, or the newer when the
+  ;; values are equal. nothing loses to any.
+  (define nothing '(-inf.0 . -inf.0))
+  (define (better a b)
+    (if (or (> (car b) (car a))
+            (and (= (car b) (car a)) (> (cdr b) (cdr a))))
+        b
+        a))
+
+  ;; The graph-spread-fanout neighbours of id with the strongest edges at
+  ;; time t, newer edges first among similar weights, edges walked both ways,
+  ;; as (neighbour weight . time). Two edges to one neighbour count once, at
+  ;; the stronger weight and that edge's time, or the newer time when they
+  ;; weigh the same. A neighbour for which (skip? neighbour) holds takes no
+  ;; place.
   (define (strongest-neighbours g id t skip?)
     (let ((best (make-eqv-hashtable)))
       (for-each (lambda (r)
-                  (let ((n (vector-ref r 0))
-                        (w (graph-decayed-weight (vector-ref r 1) (vector-ref r 2) t)))
-                    (hashtable-update! best n (lambda (old) (max old w)) 0.0)))
+                  (let* ((at (vector-ref r 2))
+                         (w (graph-decayed-weight (vector-ref r 3) (vector-ref r 1) at t)))
+                    (hashtable-update! best (vector-ref r 0)
+                                       (lambda (old) (better old (cons w at)))
+                                       nothing)))
                 (sqlite-query (graph-db g)
-                  "SELECT dst, weight, at FROM edge WHERE src = ? AND kind <> 'summarises'
+                  "SELECT dst, weight, at, kind FROM edge WHERE src = ? AND kind <> 'summarises'
                    UNION ALL
-                   SELECT src, weight, at FROM edge WHERE dst = ? AND kind <> 'summarises'"
+                   SELECT src, weight, at, kind FROM edge WHERE dst = ? AND kind <> 'summarises'"
                   (list id id)))
-      (let-values (((ns ws) (hashtable-entries best)))
-        (take-at-most
-         (sort by-score (filter (lambda (p) (not (skip? (car p))))
-                                (map cons (vector->list ns) (vector->list ws))))
-         graph-spread-fanout))))
-
-  ;; Higher score first, then smaller id.
-  (define (by-score a b)
-    (or (> (cdr a) (cdr b))
-        (and (= (cdr a) (cdr b)) (< (car a) (car b)))))
+      (take-at-most
+       (sort (newer-first weight-step)
+             (filter (lambda (e) (not (skip? (car e)))) (hashtable-entries->alist best)))
+       graph-spread-fanout)))
 
   ;; Spreads from seeds, a list of (id . score), at most hops edges out.
-  ;; Crossing an edge of decayed weight w scales a score by w / (1 + w):
+  ;; Crossing an edge that weighs w scales a score by w / (1 + w):
   ;; a unit edge halves it, and no edge lifts a node above the node it
   ;; was reached from, however often it was strengthened. A node reached
   ;; more than once keeps its best score. Returns (id . score) for the
-  ;; seeds and every node reached, best first.
+  ;; seeds and every node reached, best first. Of nodes with one score,
+  ;; a seed no other node raised comes first, then the node that got it over
+  ;; the newer edge, then the smaller id.
   ;;
   ;; Each hop spreads the scores its frontier held when the hop began,
   ;; so a node raised during a hop waits for the next one. Reading the
@@ -519,32 +555,33 @@
     (case-lambda
       ((g seeds hops) (graph-store-spread g seeds hops (now)))
       ((g seeds hops t)
-       (let ((score (make-eqv-hashtable)))
-         (define (offer! id s)
-           (and (> s (hashtable-ref score id -inf.0))
-                (begin (hashtable-set! score id s) #t)))
-         (for-each (lambda (p) (offer! (car p) (cdr p))) seeds)
-         (let loop ((frontier (map car (sort by-score (hashtable-entries->alist score))))
-                    (hop 0))
+       ;; What each node holds: its score and the time of the edge that gave
+       ;; it. A seed needs no edge.
+       (let ((held (make-eqv-hashtable)))
+         (define (offer! id new)
+           (let ((old (hashtable-ref held id nothing)))
+             (hashtable-set! held id (better old new))
+             (> (car new) (car old))))
+         (for-each (lambda (p) (offer! (car p) (cons (cdr p) +inf.0))) seeds)
+         (let loop ((frontier (vector->list (hashtable-keys held))) (hop 0))
            (unless (or (null? frontier) (>= hop hops))
              ;; Scores as the hop begins. Both the scores spread and the
              ;; skip test read this copy, never the table the hop writes.
-             (let* ((before (hashtable-copy score))
-                    (start (map (lambda (id) (cons id (hashtable-ref before id 0.0))) frontier))
+             (let* ((before (hashtable-copy held))
                     (next (make-eqv-hashtable)))
+               (define (score id) (car (hashtable-ref before id nothing)))
                (for-each
-                (lambda (p)
-                  (let ((s (cdr p)))
+                (lambda (id)
+                  (let ((s (score id)))
                     (for-each (lambda (nw)
-                                (let ((w (cdr nw)))
-                                  (when (offer! (car nw) (* s (/ w (+ 1.0 w))))
+                                (let ((w (cadr nw)))
+                                  (when (offer! (car nw) (cons (* s (/ w (+ 1.0 w))) (cddr nw)))
                                     (hashtable-set! next (car nw) #t))))
-                              (strongest-neighbours
-                               g (car p) t
-                               (lambda (n) (>= (hashtable-ref before n -inf.0) s))))))
-                start)
-               (loop (sort < (vector->list (hashtable-keys next))) (+ hop 1)))))
-         (sort by-score (hashtable-entries->alist score))))))
+                              (strongest-neighbours g id t (lambda (n) (>= (score n) s))))))
+                frontier)
+               (loop (vector->list (hashtable-keys next)) (+ hop 1)))))
+         (map (lambda (e) (cons (car e) (cadr e)))
+              (sort (newer-first values) (hashtable-entries->alist held)))))))
 
   ;; Ids of the nodes a revision hides: every note some later note
   ;; revises, and each tool call such a note is result_of. The call holds

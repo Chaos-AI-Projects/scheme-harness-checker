@@ -5,7 +5,7 @@
 ;;   1. Seeds. The input's words searched over node descriptions, the
 ;;      best graph-context-seed-limit by bm25.
 ;;   2. Spread. graph-store-spread from the seeds, graph-context-hops
-;;      edges out along the strongest edges.
+;;      edges out along the strongest edges, newer first among similar ones.
 ;;   3. Recent tail. The newest nodes, newest first, while they fit in a
 ;;      quarter of the budget. It stops at the first that does not fit,
 ;;      so the tail never has a gap. This keeps "what did I just say"
@@ -191,7 +191,9 @@
                                           (graph-store-members g (car h))))
                                    hit))))
           (for-each (lambda (p) (hashtable-set! recalled (car p) #t)) reached)
-          (let loop ((scored (sort graph-store-by-score (append reached pulled)))
+          ;; The sort is stable, so nodes with one score stay as the spread
+          ;; ordered them, newer connections first.
+          (let loop ((scored (sort (lambda (a b) (> (cdr a) (cdr b))) (append reached pulled)))
                      (left (- budget tail-used index-used)))
             (unless (null? scored)
               (let ((id (caar scored)))

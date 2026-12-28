@@ -322,6 +322,22 @@
     (assert-true "the second input recalled the first"
                  (graph-store-edge-weight g (apply max inputs) (apply min inputs) "recalled"))))
 
+(display "\nTest 9b: of two steps joined equally well, the newer connection gets the room\n")
+;; The last node is over a quarter of the budget, so the tail takes nothing.
+(define (one-of-two old-at new-at)
+  (remove-db path)
+  (let* ((g (make-graph-store path))
+         (seed (graph-store-add-node! g "note" "staging port"))
+         (a (graph-store-add-node! g "note" (filler 60)))
+         (b (graph-store-add-node! g "note" (filler 60))))
+    (graph-store-add-node! g "note" (filler 200))
+    (sqlite-run (graph-store-db g) "DELETE FROM edge" '())
+    (graph-store-add-edge! g seed a "related" 1.0 old-at)
+    (graph-store-add-edge! g seed b "related" 1.0 new-at)
+    (graph-context-select g "staging port" (cost g (list seed a)))))
+(assert-equal "the later step, joined later" (one-of-two 1000 2000) '(1 3))
+(assert-equal "the earlier step, joined later" (one-of-two 2000 1000) '(1 2))
+
 (display "\nTest 10: the REPL's budget is max-context-chars\n")
 (remove-db path)
 (let* ((client (make-llm-client "fake" base "dummy" 0))

@@ -1,7 +1,7 @@
 ;; test-graph-store.ss
 ;; Tests for (scheme-agent graph-store), the graph memory:
 ;; nodes, edges, FTS5 search over descriptions,
-;; read-time decay of follows edges and spreading. Pure Scheme, no Ollama required.
+;; the weight of a follows edge and spreading. Pure Scheme, no Ollama required.
 
 (import (chezscheme)
         (scheme-agent graph-store)
@@ -54,10 +54,10 @@
                      5)))
 
   (display "\nTest 2: each node follows the node written before it\n")
-  (assert-equal "the second node follows the first" (graph-store-edge-weight g 2 1 "follows" t0) 1.0)
-  (assert-equal "the third follows the second" (graph-store-edge-weight g 3 2 "follows" (graph-node-at (graph-store-get g 3))) 1.0)
+  (assert-equal "the second node follows the first" (and (graph-store-edge-weight g 2 1 "follows") #t) #t)
+  (assert-equal "the third follows the second" (and (graph-store-edge-weight g 3 2 "follows") #t) #t)
   (assert-equal "no follows edge skips a node" (graph-store-edge-weight g 3 1 "follows") #f)
-  (assert-equal "follows points backwards only" (graph-store-edge-weight g 1 2 "follows" t0) #f)
+  (assert-equal "follows points backwards only" (graph-store-edge-weight g 1 2 "follows") #f)
   (assert-equal "two follows edges for three nodes" (edge-count g) 2)
 
   (display "\nTest 3: newest lists ids newest first\n")
@@ -150,49 +150,67 @@
                  (lambda () (graph-store-add-edge! g 6 6 "related" 1.0))))
 (remove-db path)
 
-;; The decayed weight of a follows edge.
-(define (faded w since t) (graph-decayed-weight "follows" w since t))
+;; The weight of the follows edge between two nodes recorded at these times.
+(define (follows-weight at1 at2)
+  (let ((g (make-graph-store ":memory:")))
+    (graph-store-add-node! g "input" "a" at1)
+    (graph-store-add-node! g "input" "b" at2)
+    (let ((w (graph-store-edge-weight g 2 1 "follows")))
+      (sqlite-close (graph-store-db g))
+      w)))
 
-(display "\nTest 6: only a follows edge fades, by half every 30 days, read time only\n")
-(assert-equal "half-life is 30 days" graph-half-life (* 30 day))
-(assert-true "no time, no decay" (close? (faded 4.0 t0 t0) 4.0))
-(assert-true "30 days halves" (close? (faded 4.0 t0 (+ t0 (* 30 day))) 2.0))
-(assert-true "60 days quarters" (close? (faded 4.0 t0 (+ t0 (* 60 day))) 1.0))
-(assert-true "15 days is 1/sqrt 2" (close? (faded 4.0 t0 (+ t0 (* 15 day))) (/ 4.0 (sqrt 2.0))))
-(assert-true "a clock behind the edge does not grow it" (close? (faded 4.0 t0 (- t0 day)) 4.0))
+(define (two-places w) (/ (round (* 100 w)) 100))
+
+(display "\nTest 6: a follows edge weighs less the longer the time between its two steps\n")
+(for-each
+ (lambda (c)
+   (assert-equal (format "steps ~a s apart" (car c))
+                 (two-places (follows-weight t0 (+ t0 (car c)))) (cdr c)))
+ (list '(0 . 1.0) '(60 . 0.98) '(600 . 0.82) '(3600 . 0.5) (cons day 0.18)
+       (cons (* 7 day) 0.12) (cons (* 30 day) 0.1) (cons (* 365 day) 0.07)))
+(assert-equal "no gap is exactly 1" (follows-weight t0 t0) 1.0)
+(assert-equal "an hour is exactly a half" (follows-weight t0 (+ t0 3600)) 0.5)
+(assert-equal "a node dated before the last one: the same gap"
+              (follows-weight t0 (- t0 3600)) 0.5)
 (let ((g (make-graph-store path)))
-  (define (follows days) (graph-store-edge-weight g 2 1 "follows" (+ t0 (* days day))))
+  (graph-store-add-node! g "input" "a" t0)
+  (graph-store-add-node! g "input" "b" (+ t0 3600))
+  (graph-store-set-groups! g '((1 2)))                        ; summary 3, dated now
+  (graph-store-add-node! g "input" "c" (+ t0 7200))
+  (assert-equal "the gap is to the step before, not to a summary"
+                (graph-store-edge-weight g 4 2 "follows") 0.5)
+  (assert-equal "a later step leaves the edges before it as they were"
+                (graph-store-edge-weight g 2 1 "follows") 0.5))
+(remove-db path)
+
+(let ((g (make-graph-store ":memory:")))
+  (assert-raises "a time without end is refused, for no later step could follow it"
+                 (lambda () (graph-store-add-node! g "input" "a" +inf.0)))
+  (assert-equal "and writes nothing" (graph-store-count g) 0))
+
+(display "\nTest 7: adding an existing edge adds to its weight, whatever its age\n")
+(let ((g (make-graph-store path)))
   (graph-store-add-node! g "input" "a" t0)
   (graph-store-add-node! g "input" "b" t0)
-  (assert-equal "a follows edge read at once" (follows 0) 1.0)
-  (assert-true "read 30 days on, half" (close? (follows 30) 0.5))
-  (assert-equal "the stored row is not rewritten by a read" (follows 0) 1.0)
   (for-each
    (lambda (kind)
-     (graph-store-add-edge! g 2 1 kind 1.0 t0)
-     (assert-equal (string-append "a " kind " edge never fades")
-                   (map (lambda (days) (graph-store-edge-weight g 2 1 kind (+ t0 (* days day))))
-                        '(0 30 60 3650))
-                   '(1.0 1.0 1.0 1.0)))
-   (remove "follows" graph-edge-kinds))
-
-  (display "\nTest 7: adding an existing edge strengthens it\n")
-  (graph-store-add-edge! g 2 1 "follows" 1.0 (+ t0 (* 30 day)))
-  (assert-true "a follows edge from its decayed weight: 0.5 plus 1" (close? (follows 30) 1.5))
-  (assert-true "its clock restarts at the strengthening" (close? (follows 60) 0.75))
-  (graph-store-add-edge! g 2 1 "related" 2.0 (+ t0 (* 30 day)))
-  (assert-equal "any other from its whole weight" (graph-store-edge-weight g 2 1 "related" t0) 3.0)
-  (assert-equal "which keeps the time it was first written"
-                (map vector->list
-                     (sqlite-query (graph-store-db g) "SELECT at FROM edge WHERE kind = 'related'" '()))
-                (list (list t0)))
+     (define (row)
+       (vector->list (car (sqlite-query (graph-store-db g)
+                            "SELECT weight, at FROM edge WHERE kind = ?" (list kind)))))
+     (unless (string=? kind "follows") (graph-store-add-edge! g 2 1 kind 1.0 t0))
+     (assert-equal (string-append "a " kind " edge") (row) (list 1.0 t0))
+     (graph-store-add-edge! g 2 1 kind 2.0 (+ t0 (* 365 day)))
+     (assert-equal (string-append "a year on, a " kind " edge adds up and keeps its first time")
+                   (row) (list 3.0 t0)))
+   (remove "revises" graph-edge-kinds))
+  (graph-store-add-edge! g 2 1 "recalled" 1.0 t0)
+  (assert-equal "another kind on the same pair is left alone"
+                (graph-store-edge-weight g 2 1 "related") 3.0)
   (graph-store-add-edge! g 2 1 "related" 1.0 (- t0 day))
   (assert-equal "though added to with an earlier time"
                 (map vector->list
                      (sqlite-query (graph-store-db g) "SELECT weight, at FROM edge WHERE kind = 'related'" '()))
-                (list (list 4.0 t0)))
-  (assert-equal "another kind on the same pair is left alone"
-                (graph-store-edge-weight g 2 1 "recalled" t0) 1.0))
+                (list (list 4.0 t0))))
 (remove-db path)
 
 (display "\nTest 8: search reads descriptions by keyword, best bm25 first\n")
@@ -227,7 +245,7 @@
   (graph-store-add-edge! g 3 2 "related" 2.0 t0)
   (graph-store-add-edge! g 3 4 "related" 2.0 t0)
   (graph-store-add-edge! g 1 5 "related" 1.0 t0)
-  (let ((hits (graph-store-spread g (list (cons 1 10.0)) 2 t0)))
+  (let ((hits (graph-store-spread g (list (cons 1 10.0)) 2)))
     (assert-true "the seed keeps its score, not the 6.4 walked back to it"
                  (close? (score-of 1 hits) 10.0))
     (assert-true "hop 1 over weight 4: 10 * 0.8 = 8" (close? (score-of 2 hits) 8.0))
@@ -238,29 +256,26 @@
     (assert-equal "an unconnected node is not reached" (score-of 6 hits) #f)
     (assert-equal "best first" (ids hits) '(1 2 3 5)))
   (assert-true "three hops reach node 4: 16/3 * 2/3"
-               (close? (score-of 4 (graph-store-spread g (list (cons 1 10.0)) 3 t0))
+               (close? (score-of 4 (graph-store-spread g (list (cons 1 10.0)) 3))
                        (/ 32.0 9.0)))
   (assert-equal "zero hops returns the seeds"
-                (graph-store-spread g (list (cons 1 10.0)) 0 t0) (list (cons 1 10.0)))
-  (assert-equal "no seeds, no hits" (graph-store-spread g '() 2 t0) '())
-  (assert-true "a related edge carries as much 30 days on"
-               (close? (score-of 2 (graph-store-spread g (list (cons 1 10.0)) 1 (+ t0 (* 30 day)))) 8.0))
-  (graph-store-add-edge! g 1 6 "follows" 4.0 t0)
-  (assert-true "a follows edge less: weight 4 at 30 days is 2, so 10 * 2/3"
-               (close? (score-of 6 (graph-store-spread g (list (cons 1 10.0)) 1 (+ t0 (* 30 day))))
-                       (/ 20.0 3.0)))
+                (graph-store-spread g (list (cons 1 10.0)) 0) (list (cons 1 10.0)))
+  (assert-equal "no seeds, no hits" (graph-store-spread g '() 2) '())
+  (graph-store-add-edge! g 1 6 "follows" 0.5 t0)
+  (assert-true "a follows edge carries by its weight too: 10 * 1/3"
+               (close? (score-of 6 (graph-store-spread g (list (cons 1 10.0)) 1)) (/ 10.0 3.0)))
   (sqlite-run (graph-store-db g) "DELETE FROM edge WHERE kind = 'follows'" '())
 
   (display "\nTest 10: a node reached twice keeps its best score, not the sum\n")
   (graph-store-add-edge! g 5 2 "related" 0.5 t0)
-  (let ((hits (graph-store-spread g (list (cons 1 10.0) (cons 5 1.0)) 1 t0)))
+  (let ((hits (graph-store-spread g (list (cons 1 10.0) (cons 5 1.0)) 1)))
     (assert-true "node 2 keeps 8 from seed 1 over 1/3 from seed 5"
                  (close? (score-of 2 hits) 8.0))
     (assert-true "seed 5 rises to the 5 that seed 1 gives it"
                  (close? (score-of 5 hits) 5.0))
     (assert-true "seed 1 keeps 10 over the 0.5 from seed 5"
                  (close? (score-of 1 hits) 10.0)))
-  (let ((hits (graph-store-spread g (list (cons 2 1.0) (cons 3 1.0)) 0 t0)))
+  (let ((hits (graph-store-spread g (list (cons 2 1.0) (cons 3 1.0)) 0)))
     (assert-equal "tied scores list the smaller id first" (ids hits) '(2 3))))
 (remove-db path)
 
@@ -272,24 +287,11 @@
   (sqlite-run (graph-store-db g) "DELETE FROM edge" '())
   (graph-store-add-edge! g 1 2 "related" 1.0 t0)
   (graph-store-add-edge! g 2 3 "related" 1.0 t0)
-  (let ((ax (graph-store-spread g (list (cons 1 10.0) (cons 2 1.0)) 1 t0))
-        (xa (graph-store-spread g (list (cons 2 1.0) (cons 1 10.0)) 1 t0)))
+  (let ((ax (graph-store-spread g (list (cons 1 10.0) (cons 2 1.0)) 1))
+        (xa (graph-store-spread g (list (cons 2 1.0) (cons 1 10.0)) 1)))
     (assert-true "A first: Z gets 0.5, not 2.5 through a raised X" (close? (score-of 3 ax) 0.5))
     (assert-true "X first: Z gets 0.5" (close? (score-of 3 xa) 0.5))
     (assert-equal "both orders agree" ax xa)))
-(remove-db path)
-
-(display "\nTest 10c: strengthening with an older time never loses weight\n")
-(let ((g (make-graph-store path)))
-  (graph-store-add-node! g "input" "a" t0)
-  (graph-store-add-node! g "input" "b" t0)
-  (sqlite-run (graph-store-db g) "DELETE FROM edge" '())
-  (graph-store-add-edge! g 2 1 "follows" 2.0 (+ t0 (* 30 day)))
-  (graph-store-add-edge! g 2 1 "follows" 1.0 t0)
-  (assert-true "the older 1.0 arrives decayed to 0.5: 2 + 0.5"
-               (close? (graph-store-edge-weight g 2 1 "follows" (+ t0 (* 30 day))) 2.5))
-  (assert-true "the clock stays at the newer time"
-               (close? (graph-store-edge-weight g 2 1 "follows" (+ t0 (* 60 day))) 1.25)))
 (remove-db path)
 
 (display "\nTest 10d: the fanout is spent on new neighbours, not the node arrived from\n")
@@ -302,7 +304,7 @@
   (graph-store-add-edge! g 1 2 "related" 10.0 t0)
   (for-each (lambda (leaf) (graph-store-add-edge! g 2 leaf "related" (inexact (- leaf 2)) t0))
             '(3 4 5 6 7))
-  (let ((hits (graph-store-spread g (list (cons 1 10.0)) 2 t0)))
+  (let ((hits (graph-store-spread g (list (cons 1 10.0)) 2)))
     (assert-true "the weakest leaf is reached" (score-of 3 hits))
     (assert-equal "seed, middle and five leaves" (length hits) 7)))
 (remove-db path)
@@ -317,7 +319,7 @@
   (graph-store-add-edge! g 1 2 "related" 10.0 t0)
   (for-each (lambda (leaf) (graph-store-add-edge! g 1 leaf "related" (inexact (- leaf 2)) t0))
             '(3 4 5 6 7))
-  (let ((hits (graph-store-spread g (list (cons 1 1.0) (cons 2 1.0)) 1 t0)))
+  (let ((hits (graph-store-spread g (list (cons 1 1.0) (cons 2 1.0)) 1)))
     (assert-true "the weakest leaf of A is reached" (score-of 3 hits))))
 (remove-db path)
 
@@ -338,7 +340,7 @@
     (graph-store-add-edge! g a 4 "related" 50.0 t0)
     (for-each (lambda (leaf) (graph-store-add-edge! g a leaf "related" (inexact (- leaf 4)) t0))
               '(5 6 7 8 9))
-    (let ((hits (graph-store-spread g (list (cons 1 10.0)) 2 t0)))
+    (let ((hits (graph-store-spread g (list (cons 1 10.0)) 2)))
       (sqlite-close (graph-store-db g))
       (remove-db path)
       hits)))
@@ -374,7 +376,7 @@
   (for-each (lambda (p) (graph-store-add-edge! g 4 p "related" 1.0 t0)) '(5 6 7 8))
   (for-each (lambda (p) (graph-store-add-edge! g 3 p "related" 10.0 t0)) '(5 6 7 8 9))
   (graph-store-add-edge! g 3 10 "related" 1.0 t0)
-  (let ((hits (graph-store-spread g (list (cons 1 8.0) (cons 2 16.0)) 3 t0)))
+  (let ((hits (graph-store-spread g (list (cons 1 8.0) (cons 2 16.0)) 3)))
     (assert-true "X holds 4" (close? (score-of 3 hits) 4.0))
     (assert-true "P1 holds Y's 4" (close? (score-of 5 hits) 4.0))
     (assert-equal "Z stays outside X's fanout" (score-of 10 hits) #f)))
@@ -394,7 +396,7 @@
     (when (<= i count)
       (graph-store-add-edge! g 1 (+ i 1) "related" (inexact i) t0)
       (loop (+ i 1))))
-  (let ((reached (ids (graph-store-spread g (list (cons 1 1.0)) 1 t0))))
+  (let ((reached (ids (graph-store-spread g (list (cons 1 1.0)) 1))))
     (assert-equal "fanout is 5" graph-spread-fanout 5)
     (assert-equal "hub plus the five strongest leaves" (length reached) (+ graph-spread-fanout 1))
     (assert-equal "the weakest leaf is not reached" (memv 2 reached) #f)
@@ -404,14 +406,14 @@
 
 ;; Hub 1 joins nodes 2 to 5 at weight 100, which leaves one fanout place for
 ;; 6 and 7. edges, lists (dst kind weight at), join the hub to those two.
-;; Returns which of them a spread at time t reaches.
-(define (last-place t . edges)
+;; Returns which of them a spread reaches.
+(define (last-place . edges)
   (let ((g (make-graph-store path)))
     (for-each (lambda (i) (graph-store-add-node! g "note" (format "n~a" i) t0)) '(1 2 3 4 5 6 7))
     (sqlite-run (graph-store-db g) "DELETE FROM edge" '())
     (for-each (lambda (n) (graph-store-add-edge! g 1 n "related" 100.0 t0)) '(2 3 4 5))
     (for-each (lambda (e) (apply graph-store-add-edge! g 1 e)) edges)
-    (let ((reached (ids (graph-store-spread g (list (cons 1 1.0)) 1 t))))
+    (let ((reached (ids (graph-store-spread g (list (cons 1 1.0)) 1))))
       (sqlite-close (graph-store-db g))
       (remove-db path)
       (filter (lambda (n) (memv n reached)) '(6 7)))))
@@ -419,36 +421,34 @@
 (display "\nTest 11b: among similar weights the newer edge wins\n")
 (let ((t1 (+ t0 day)))
   (assert-equal "equal weights: the newer edge"
-                (last-place t0 (list 6 "related" 1.0 t0) (list 7 "related" 1.0 t1)) '(7))
+                (last-place (list 6 "related" 1.0 t0) (list 7 "related" 1.0 t1)) '(7))
   (assert-equal "whichever node is older"
-                (last-place t0 (list 6 "related" 1.0 t1) (list 7 "related" 1.0 t0)) '(6))
+                (last-place (list 6 "related" 1.0 t1) (list 7 "related" 1.0 t0)) '(6))
   (assert-equal "a little weaker but newer"
-                (last-place t0 (list 6 "related" 1.0 t0) (list 7 "related" 0.96 t1)) '(7))
+                (last-place (list 6 "related" 1.0 t0) (list 7 "related" 0.96 t1)) '(7))
   (assert-equal "and a little weaker on the other node"
-                (last-place t0 (list 6 "related" 0.96 t1) (list 7 "related" 1.0 t0)) '(6))
+                (last-place (list 6 "related" 0.96 t1) (list 7 "related" 1.0 t0)) '(6))
   (assert-equal "over 10% weaker loses, however new"
-                (last-place t0 (list 6 "related" 1.0 t0) (list 7 "related" 0.9 t1)) '(6))
+                (last-place (list 6 "related" 1.0 t0) (list 7 "related" 0.9 t1)) '(6))
   (assert-equal "nor is 18% similar"
-                (last-place t0 (list 6 "related" 1.09 t0) (list 7 "related" 0.92 t1)) '(6))
+                (last-place (list 6 "related" 1.09 t0) (list 7 "related" 0.92 t1)) '(6))
   (assert-equal "for the other node too"
-                (last-place t0 (list 6 "related" 0.9 t1) (list 7 "related" 1.0 t0)) '(7))
+                (last-place (list 6 "related" 0.9 t1) (list 7 "related" 1.0 t0)) '(7))
   (assert-equal "similar and of one time: the smaller id"
-                (last-place t0 (list 6 "related" 0.96 t0) (list 7 "related" 1.0 t0)) '(6))
-  (assert-equal "a follows edge is compared at its faded weight"
-                (last-place (+ t1 (* 30 day)) (list 6 "follows" 1.0 t1) (list 7 "related" 1.0 t0)) '(7))
-  (assert-equal "a follows edge faded to nothing still sorts, last"
-                (last-place (+ t0 (* 100000 day)) (list 6 "follows" 1.0 t1) (list 7 "related" 0.1 t0)) '(7))
+                (last-place (list 6 "related" 0.96 t0) (list 7 "related" 1.0 t0)) '(6))
+  (assert-equal "a follows edge over a long gap loses to an older edge of weight 1"
+                (last-place (list 6 "follows" 0.18 t1) (list 7 "related" 1.0 t0)) '(7))
   ;; Node 6 has two edges. The heavier one is the older.
   (assert-equal "two edges to one neighbour count at the heavier one's time"
-                (last-place t0 (list 6 "related" 1.0 t0) (list 6 "recalled" 0.96 (+ t1 day))
+                (last-place (list 6 "related" 1.0 t0) (list 6 "recalled" 0.96 (+ t1 day))
                             (list 7 "related" 1.0 t1))
                 '(7))
   (assert-equal "or the newer time when they weigh the same"
-                (last-place t0 (list 6 "related" 1.0 (+ t1 day)) (list 6 "recalled" 1.0 t0)
+                (last-place (list 6 "related" 1.0 (+ t1 day)) (list 6 "recalled" 1.0 t0)
                             (list 7 "related" 1.0 t1))
                 '(6))
   (assert-equal "in either order"
-                (last-place t0 (list 6 "related" 1.0 t0) (list 6 "recalled" 1.0 (+ t1 day))
+                (last-place (list 6 "related" 1.0 t0) (list 6 "recalled" 1.0 (+ t1 day))
                             (list 7 "related" 1.0 t1))
                 '(6)))
 
@@ -462,19 +462,19 @@
   (graph-store-add-edge! g 1 3 "related" 1.0 (+ t0 day))
   (graph-store-add-edge! g 1 4 "related" 1.0 t0)
   (assert-equal "seeds, then by the edge's time, then by id"
-                (graph-store-spread g '((1 . 10.0) (5 . 5.0)) 1 t0)
+                (graph-store-spread g '((1 . 10.0) (5 . 5.0)) 1)
                 '((1 . 10.0) (5 . 5.0) (3 . 5.0) (2 . 5.0) (4 . 5.0)))
   ;; Seed 6 gives 4 the same score over a newer edge, and 3 over an older.
   (graph-store-add-edge! g 6 4 "related" 1.0 (+ t0 (* 2 day)))
   (graph-store-add-edge! g 6 3 "related" 1.0 (- t0 day))
   (for-each (lambda (seeds)
               (assert-equal "two edges that give one score count at the newer"
-                            (ids (graph-store-spread g seeds 1 t0)) '(1 6 4 3 2)))
+                            (ids (graph-store-spread g seeds 1)) '(1 6 4 3 2)))
             '(((1 . 10.0) (6 . 10.0)) ((6 . 10.0) (1 . 10.0))))
   ;; Seed 5 is worth less than what 1 gives it, over the oldest edge here.
   (graph-store-add-edge! g 1 5 "related" 1.0 (- t0 (* 2 day)))
   (assert-equal "a raised seed counts at the edge that raised it"
-                (graph-store-spread g '((1 . 10.0) (5 . 1.0)) 1 t0)
+                (graph-store-spread g '((1 . 10.0) (5 . 1.0)) 1)
                 '((1 . 10.0) (3 . 5.0) (2 . 5.0) (4 . 5.0) (5 . 5.0))))
 (remove-db path)
 
@@ -486,11 +486,11 @@
   (assert-equal "a reopened store keeps its nodes" (graph-store-count g) 1)
   (assert-equal "and its search index" (length (graph-store-search g "kept" 5)) 1)
   (assert-equal "and the next node follows the old one"
-                (graph-store-edge-weight g (graph-store-add-node! g "reply" "ok" t0) 1 "follows" t0)
-                1.0)
-  (assert-equal "schema version 5"
+                (and (graph-store-edge-weight g (graph-store-add-node! g "reply" "ok" t0) 1 "follows") #t)
+                #t)
+  (assert-equal "schema version 6"
                 (vector-ref (car (sqlite-query (graph-store-db g) "PRAGMA user_version" '())) 0)
-                5)
+                6)
   (sqlite-close (graph-store-db g)))
 (remove-db path)
 (let ((db (sqlite-open path)))
@@ -622,12 +622,12 @@
   (graph-store-set-description! g 4 "facts")
   (assert-equal "newest leaves it out" (graph-store-newest g 10) '(3 2 1))
   (assert-equal "the next node gets a new id" (graph-store-add-node! g "input" "next" t0) 5)
-  (assert-equal "and follows the last step" (graph-store-edge-weight g 5 3 "follows" t0) 1.0)
-  (assert-equal "not the summary" (graph-store-edge-weight g 5 4 "follows" t0) #f)
+  (assert-equal "and follows the last step" (graph-store-edge-weight g 5 3 "follows") 1.0)
+  (assert-equal "not the summary" (graph-store-edge-weight g 5 4 "follows") #f)
   (assert-equal "one node since the split" (graph-store-unsplit-count g) 1)
   (assert-equal "a step's spread does not enter its summary"
-                (assv 4 (graph-store-spread g '((1 . 1.0)) 2 t0)) #f)
-  (assert-equal "nor a summary's its steps" (graph-store-spread g '((4 . 1.0)) 2 t0) '((4 . 1.0)))
+                (assv 4 (graph-store-spread g '((1 . 1.0)) 2)) #f)
+  (assert-equal "nor a summary's its steps" (graph-store-spread g '((4 . 1.0)) 2) '((4 . 1.0)))
   (assert-raises "only set-groups! writes a summary"
                  (lambda () (graph-store-add-node! g "summary" "x")))
   (assert-raises "or its edges"
@@ -673,7 +673,7 @@
                   (list (graph-node-kind n) (graph-node-body n) (graph-node-at n)))
                 '("input" "the tulips need water" 1000))
   (assert-equal "and the wait for a description" (graph-store-pending g) '(3))
-  (assert-equal "and edges" (graph-store-edge-weight g 2 1 "result_of" 1001) 2.5)
+  (assert-equal "and edges" (graph-store-edge-weight g 2 1 "result_of") 2.5)
   (assert-equal "search still works" (map car (graph-store-search g "tulips" 5)) '(1))
   (graph-store-set-description! g 1 "roses")
   (assert-equal "and follows a new description" (map car (graph-store-search g "roses" 5)) '(1))
@@ -686,8 +686,8 @@
                  (lambda () (graph-store-add-edge! g 1 999 "related" 1.0)))
   (assert-equal "no step names a tool" (map (lambda (id) (graph-node-source (graph-store-get g id))) '(1 2 3))
                 '(#f #f #f))
-  (assert-equal "schema version 5"
-                (vector-ref (car (sqlite-query (graph-store-db g) "PRAGMA user_version" '())) 0) 5)
+  (assert-equal "schema version 6"
+                (vector-ref (car (sqlite-query (graph-store-db g) "PRAGMA user_version" '())) 0) 6)
   (sqlite-close (graph-store-db g)))
 (let ((g (make-graph-store path)))
   (assert-equal "reopening keeps the summaries" (all-summaries g) '((5 1 2 3)))
@@ -734,10 +734,10 @@
   (assert-equal "and the split's place" (graph-store-unsplit-count g) 0)
   (assert-equal "where its last summary pass began too" (graph-store-steps-since-pass g) 0)
   (assert-equal "which left nothing" (graph-store-pass-waiting g) '())
-  (assert-equal "and edges" (graph-store-edge-weight g 3 2 "result_of" 1002) 2.5)
+  (assert-equal "and edges" (graph-store-edge-weight g 3 2 "result_of") 2.5)
   (assert-equal "and the wait for a description" (graph-store-pending g) '(3))
-  (assert-equal "schema version 5"
-                (vector-ref (car (sqlite-query (graph-store-db g) "PRAGMA user_version" '())) 0) 5)
+  (assert-equal "schema version 6"
+                (vector-ref (car (sqlite-query (graph-store-db g) "PRAGMA user_version" '())) 0) 6)
   (assert-equal "a new step takes a source"
                 (graph-node-source (graph-store-get g (graph-store-add-node! g "tool_result" "r" t0 "fetch")))
                 "fetch")
@@ -888,6 +888,43 @@
 (copy-file fixture path)
 (let ((g (make-graph-store path)))
   (assert-equal "without summaries each step is its own" (groups-of g '(1 2 3)) '(1 2 3))
+  (sqlite-close (graph-store-db g)))
+(remove-db path)
+
+(display "\nTest 21: a file whose follows edges all weigh 1 gets their weights once\n")
+(define (follows-weights g)
+  (map (lambda (r) (two-places (vector-ref r 0)))
+       (sqlite-query (graph-store-db g) "SELECT weight FROM edge WHERE kind = 'follows' ORDER BY src" '())))
+(let ((g (make-graph-store path)))
+  (graph-store-add-node! g "input" "a" t0)
+  (graph-store-add-node! g "input" "b" (+ t0 day))
+  (graph-store-add-node! g "input" "c" t0)                    ; dated a day before b
+  (graph-store-set-groups! g '((1 2 3)))                      ; summary 4
+  (graph-store-add-node! g "input" "d" (+ t0 3600))
+  (graph-store-add-node! g "input" "e" (+ t0 3600))
+  (graph-store-add-edge! g 2 1 "related" 1.0 t0)
+  (assert-equal "as this build writes them" (follows-weights g) '(0.18 0.18 0.5 1.0))
+  ;; As the build before left it.
+  (sqlite-exec (graph-store-db g) "UPDATE edge SET weight = 1.0; PRAGMA user_version = 5")
+  ;; It moved the time of an edge added twice, which says nothing of the gap.
+  (sqlite-exec (graph-store-db g) "UPDATE edge SET at = at + 7200 WHERE src = 2 AND kind = 'follows'")
+  (sqlite-close (graph-store-db g)))
+(let ((g (make-graph-store path)))
+  (assert-equal "opened, the same" (follows-weights g) '(0.18 0.18 0.5 1.0))
+  (assert-equal "no other kind is touched" (graph-store-edge-weight g 2 1 "related") 1.0)
+  (assert-equal "nor a summary's edges"
+                (map vector->list
+                     (sqlite-query (graph-store-db g)
+                       "SELECT DISTINCT weight FROM edge WHERE kind = 'summarises'" '()))
+                '((1.0)))
+  (assert-equal "nor the time of an edge"
+                (map (lambda (r) (- (vector-ref r 0) t0))
+                     (sqlite-query (graph-store-db g) "SELECT at FROM edge WHERE kind = 'follows' ORDER BY src" '()))
+                (list (+ day 7200) 0 3600 3600))
+  (graph-store-add-edge! g 2 1 "follows" 1.0)
+  (sqlite-close (graph-store-db g)))
+(let ((g (make-graph-store path)))
+  (assert-equal "opened again, nothing changes" (follows-weights g) '(1.18 0.18 0.5 1.0))
   (sqlite-close (graph-store-db g)))
 (remove-db path)
 

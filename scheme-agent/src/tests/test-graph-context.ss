@@ -296,12 +296,11 @@
        (client (make-llm-client "fake" base "dummy" 0))
        (agent (make-agent client "prompt" '() 3 g)))
   (agent-run-with-history agent (list (make-message "user" "ctx\n\nhello")) "hello" (list x y))
-  (let ((input (car (car (graph-store-search g "hello" 1 "input"))))
-        (t (time-second (current-time))))
+  (let ((input (car (car (graph-store-search g "hello" 1 "input")))))
     (assert-equal "the input recorded is the raw words"
                   (graph-node-body (graph-store-get g input)) "hello")
-    (assert-equal "a recalled edge to x of weight 1" (graph-store-edge-weight g input x "recalled" t) 1.0)
-    (assert-equal "a recalled edge to y of weight 1" (graph-store-edge-weight g input y "recalled" t) 1.0)))
+    (assert-equal "a recalled edge to x of weight 1" (graph-store-edge-weight g input x "recalled") 1.0)
+    (assert-equal "a recalled edge to y of weight 1" (graph-store-edge-weight g input y "recalled") 1.0)))
 
 ;; ---------------------------------------------------------------------------
 (display "\nTest 9: the REPL builds each turn from the graph and keeps no history\n")

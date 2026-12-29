@@ -16,7 +16,8 @@ sys.path.insert(0, str(PAPER))
 
 import md2tex  # noqa: E402
 
-LAYOUT = {"paper": {"author": "An Author"}, "table": []}
+LAYOUT = {"paper": {"author": "An Author", "email": "a_b@example.org", "date": "1 May 2020"},
+          "table": []}
 
 
 def body(markdown, layout=LAYOUT):
@@ -115,7 +116,10 @@ def test_title_block_holds_the_author_in_one_macro():
     tex = md2tex.convert("# A 100% Title\n\ntext", LAYOUT)
     assert tex.count("An Author") == 1
     assert "\\newcommand{\\paperauthor}{An Author}\n" in tex
-    assert "\\title{A 100\\% Title}\n\\author{\\paperauthor}\n" in tex
+    assert ("\\title{A 100\\% Title}\n"
+            "\\author{\\paperauthor\\\\"
+            "\\href{mailto:a_b@example.org}{\\nolinkurl{a_b@example.org}}}\n"
+            "\\date{1 May 2020}\n") in tex
 
 
 def test_abstract_is_an_environment():
@@ -268,6 +272,13 @@ def test_the_committed_tex_is_what_the_script_generates():
         (PAPER / "preprint.md").read_text(), md2tex.read_layout())
 
 
+def test_the_paper_names_its_author_contact_address_and_a_fixed_date():
+    tex = (PAPER / "preprint.tex").read_text()
+    assert "\\newcommand{\\paperauthor}{Jun Sheng}\n" in tex
+    assert "\\nolinkurl{jsheng2au@gmail.com}" in tex
+    assert "\\date{30 December 2026}\n" in tex
+
+
 def test_the_generated_tex_is_ascii_with_balanced_quotes():
     tex = (PAPER / "preprint.tex").read_text()
     assert tex.isascii()
@@ -345,10 +356,20 @@ def plain(text):
 NUMBER = r"(?:(?<![\w.)\]])[-+])?\d+(?:,\d{3})*(?:\.\d+)*"
 
 
+def title_block_and_text(compiled):
+    return re.split(r"\n\s*Abstract\n", pdf_text(compiled), maxsplit=1)
+
+
+def test_the_title_block_of_the_pdf(compiled):
+    lines = [line.strip() for line in title_block_and_text(compiled)[0].splitlines()]
+    assert [line for line in lines if line][-3:] == [
+        "Jun Sheng", "jsheng2au@gmail.com", "30 December 2026"]
+
+
 def test_every_number_in_the_markdown_is_in_the_pdf_equally_often(compiled):
     markdown = (PAPER / "preprint.md").read_text()
     markdown = re.sub(r"!\[.*?\]\(.*?\)", "", markdown)  # the alternative text is not printed
-    pdf = pdf_text(compiled)
+    pdf = title_block_and_text(compiled)[1]
     before, references, after = re.split(r"## References|(?=## Appendix A\.)", markdown)
     pdf_before, pdf_references, pdf_after = re.split(
         r"[\n\f](?:References|A\s+The allowlist)\n", pdf)

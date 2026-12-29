@@ -6,8 +6,7 @@ An agent that answers by writing a program hands that program to an interpreter,
 inspects the program first. We present harness-checker, a static gate that runs before execution
 and fails closed. It accepts a Chez Scheme program only when three checks pass. Every called
 procedure must be on an allowlist, every call must pass a type check, and every recursion must pass
-a size-change termination check over a 0CFA call graph. Unlike Starlark and eBPF, the gate admits
-recursion.
+a size-change termination check over a 0CFA call graph. Unlike Starlark, the gate admits recursion.
 
 We measure what the gate costs. On HumanEval in Scheme, Claude Opus 5.5 solved 98.8% of tasks
 without the gate. It solved 37.9% when its first program also had to pass the gate, and 95.0% with
@@ -1021,9 +1020,10 @@ and output tokens.
 interpreter runs. Our gate sits between the model and such an interpreter.
 
 **Runtime capability systems.** CaMeL (Debenedetti et al., 2025) separates control flow from
-untrusted data and interprets the model's plan under capability checks at runtime. It does not
-address termination. Our gate is static and complementary: CaMeL decides which data may reach a
-tool, and the gate decides whether the program may run at all.
+untrusted data and interprets the model's plan under capability checks at runtime. The
+paper makes no claim about termination. Its Python subset leaves out `while` loops and the
+definition of new functions. Our gate is static and complementary: CaMeL decides which data may
+reach a tool, and the gate decides whether the program may run at all.
 
 **Policy and verification of agent actions.** AgentSpec (Wang, H. et al., 2025) enforces rules over
 individual actions at runtime. VeriGuard (Miculicich et al., 2025) also verifies generated code, but
@@ -1032,8 +1032,8 @@ offline, and then checks each action against it at runtime. Agentproof (Xavier e
 verifies workflow graphs. Our gate needs no specification per task and analyses the action program
 itself.
 
-**Agent loop analysis.** IAL-Scan (Hou et al., 2026) analyses agent frameworks for unbounded loops
-in their own control flow. It targets the harness, whereas we target the model's program.
+**Agent loop analysis.** IAL-Scan (Hou et al., 2026) statically finds infinite agentic loops in
+projects built on agent frameworks. It targets the harness, whereas we target the model's program.
 
 **Checking untrusted code before it runs.** Proof-carrying code (Necula, 1997) has the producer of a
 program attach a proof that the consumer checks. WebAssembly (Haas et al., 2017) validates a
@@ -1045,9 +1045,12 @@ runtimes such as Wasmtime offer a similar fuel counter (Bytecode Alliance, n.d.)
 every loop, needs no analysis and rejects no program in advance. It stops the program midway, after
 some of its effects. The two can be combined, and a harness that uses this gate still needs a limit.
 
-**Banning recursion.** Starlark (Bazel Authors, n.d.) and eBPF (Linux kernel documentation, n.d.)
-guarantee termination by forbidding recursion and unbounded loops, and eBPF's verifier bounds every
-loop. We check recursion instead, because the action language iterates by it.
+**Banning recursion.** Starlark (Bazel Authors, n.d.) guarantees termination by forbidding recursion
+and unbounded loops. The eBPF verifier of Linux 7.4 rejects recursive calls and every infinite loop
+it detects, and it refuses a program once it has processed more than a million instructions (Linux
+kernel developers, 2026). A change merged after 7.4 allows recursive subprograms, with exceptions,
+and limits them at run time (Starovoitov, 2026). We check recursion instead, because the action
+language iterates by it.
 
 **Termination checking in languages.** ACL2, a Lisp, admits a recursive definition only with a
 termination proof (Kaufmann, Manolios and Moore, 2000). Total functional programming makes every
@@ -1147,8 +1150,9 @@ themselves.
 - Chen, M., Tworek, J., Jun, H., Yuan, Q., Pinto, H. P. de O., Kaplan, J., et al. (2021). Evaluating
   Large Language Models Trained on Code. arXiv:2107.03374.
 - Debenedetti, E., Shumailov, I., Fan, T., Hayes, J., Carlini, N., Fabian, D., Kern, C., Shi, C.,
-  Terzis, A. and Tramèr, F. (2025). Defeating Prompt Injections by Design. arXiv:2503.18813v2.
-  Utility figures: Table 2, p. 33, o3 at high reasoning effort.
+  Terzis, A. and Tramèr, F. (2025). Defeating Prompt Injections by Design. *IEEE SaTML
+  2026*, 587-618. doi:10.1109/SaTML68715.2026.00040. arXiv:2503.18813v2. Utility figures: v2, Table
+  2, p. 33, o3 at high reasoning effort.
 - Debenedetti, E., Zhang, J., Balunović, M., Beurer-Kellner, L., Fischer, M. and Tramèr, F. (2024).
   AgentDojo: A Dynamic Environment to Evaluate Prompt Injection Attacks and Defenses for LLM Agents.
   NeurIPS 2024 Datasets and Benchmarks Track. arXiv:2406.13352.
@@ -1163,12 +1167,14 @@ themselves.
   Springer. doi:10.1007/978-1-4615-4449-4.
 - Lee, C. S., Jones, N. D. and Ben-Amram, A. M. (2001). The Size-Change Principle for Program
   Termination. *POPL 2001*, 81-92. doi:10.1145/360204.360210.
-- Linux kernel documentation (n.d.). eBPF verifier. Accessed 2026-12-15.
-  https://docs.kernel.org/bpf/verifier.html
+- Linux kernel developers (2026). The eBPF verifier, Linux 7.4. Files `verifier.c` and `states.c`;
+  the instruction limit is set in `include/linux/bpf.h`.
+  https://github.com/torvalds/linux/tree/v7.4/kernel/bpf
 - Miculicich, L., Parmar, M., Palangi, H., Dvijotham, K. D., Montanari, M., Pfister, T. and Le, L.
   T. (2025). VeriGuard: Enhancing LLM Agent Safety via Verified Code Generation. arXiv:2510.05156.
 - Mündler, N., He, J., Wang, H., Sen, K., Song, D. and Vechev, M. (2025). Type-Constrained Code
-  Generation with Language Models. arXiv:2504.09246.
+  Generation with Language Models. *Proceedings of the ACM on Programming Languages* 9(PLDI),
+  601-626. doi:10.1145/3729274. arXiv:2504.09246.
 - Necula, G. C. (1997). Proof-Carrying Code. *POPL 1997*, 106-119. doi:10.1145/263699.263712.
 - Nguyễn, P. C., Gilray, T., Tobin-Hochstadt, S. and Van Horn, D. (2019). Size-Change Termination as
   a Contract: Dynamically and Statically Enforcing Termination for Higher-Order Programs. *PLDI
@@ -1177,12 +1183,14 @@ themselves.
   *APLAS 2005*, LNCS 3780, 281-297. doi:10.1007/11575467_19.
 - Shivers, O. (1988). Control Flow Analysis in Scheme. *PLDI 1988*, 164-174.
   doi:10.1145/53990.54007.
-- Turner, D. A. (2004). Total Functional Programming. *Journal of Universal Computer Science* 10(7).
-  doi:10.3217/jucs-010-07-0751.
+- Starovoitov, A. (2026). bpf: Allow recursive subprogs. Linux kernel commit, 2026-11-07.
+  https://git.kernel.org/torvalds/c/eaea73907052
+- Turner, D. A. (2004). Total Functional Programming. *Journal of Universal Computer Science* 10(7),
+  751-768. doi:10.3217/jucs-010-07-0751.
 - Wang, H., Poskitt, C. M. and Sun, J. (2025). AgentSpec: Customizable Runtime Enforcement for Safe
-  and Reliable LLM Agents. arXiv:2503.18666.
+  and Reliable LLM Agents. *ICSE 2026*, 2938-2950. doi:10.1145/3744916.3764546. arXiv:2503.18666.
 - Wang, X., Chen, Y., Yuan, L., Zhang, Y., Li, Y., Peng, H. and Ji, H. (2024). Executable Code
-  Actions Elicit Better LLM Agents. arXiv:2402.01030.
+  Actions Elicit Better LLM Agents. *ICML 2024*, PMLR 235, 50208-50232. arXiv:2402.01030.
 - Wood, G. (n.d.). Ethereum: A Secure Decentralised Generalised Transaction Ledger. Accessed
   2026-12-28. https://ethereum.github.io/yellowpaper/paper.pdf
 - Wright, A. K. and Cartwright, R. (1997). A Practical Soft Type System for Scheme. *ACM

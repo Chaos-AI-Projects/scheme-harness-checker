@@ -1079,6 +1079,23 @@ class TestOpenAI(unittest.TestCase):
              self.assertRaisesRegex(tier_a.ModelReplyError, "out of credits"):
             model([{"role": "user", "content": "hi"}])
 
+    def test_leading_thinking_is_not_part_of_the_reply(self):
+        # OrcaRouter puts minimax-m3's thinking in the content (HC-129).
+        for content, want in (
+                ("<think>try ```scheme\n(a)```</think>\n\nDone.", "Done."),
+                ("\n<think>\na\nb</think>(x)", "(x)"),
+                ("The tag <think>a</think> stays", "The tag <think>a</think> stays"),
+                ("<think>a</think>b</think>c", "b</think>c")):
+            with self.subTest(content=content):
+                self.assertEqual(self._reply(
+                    {"message": {"content": content}, "finish_reason": "stop"}), want)
+
+    def test_thinking_alone_is_an_empty_reply(self):
+        for content in ("<think>a</think>\n", "<think>never closed"):
+            with self.subTest(content=content), \
+                 self.assertRaisesRegex(tier_a.ModelReplyError, "empty reply"):
+                self._reply({"message": {"content": content}, "finish_reason": "stop"})
+
     def test_empty_or_missing_content_is_an_error(self):
         for content in ("  ", None):
             with self.subTest(content=content), self.assertRaises(tier_a.ModelReplyError):

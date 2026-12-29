@@ -460,6 +460,18 @@ class OllamaModel:
         return _encodable(content)
 
 
+def _after_thinking(content: str) -> str:
+    """content without the <think> block it opens with, "" if that never closes.
+
+    OrcaRouter leaves minimax-m3's thinking in the content (HC-129), where
+    Ollama returns it apart. Kept, it would be graded as part of the answer
+    and shown to the model again on its next turn.
+    """
+    if not content.lstrip().startswith("<think>"):
+        return content
+    return content.partition("</think>")[2].lstrip()
+
+
 class OpenAIModel:
     """Chat through an OpenAI-compatible endpoint, asking for temperature 0.
 
@@ -509,7 +521,7 @@ class OpenAIModel:
         if not resp.get("choices"):
             raise NotAnswered(f"no choices: {resp.get('error', resp)}")
         choice = resp["choices"][0]
-        content = choice["message"].get("content") or ""
+        content = _after_thinking(choice["message"].get("content") or "")
         calls = choice["message"].get("tool_calls") or []
         if calls or choice.get("finish_reason") == "tool_calls":
             names = ", ".join(c.get("function", {}).get("name", "?") for c in calls) or "?"

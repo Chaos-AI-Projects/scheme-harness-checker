@@ -1346,6 +1346,9 @@ qwen3.5-27b. These are low estimates for the reason given in Section 4.6.
 
 ## Appendix D. Artifact
 
+The checker, the scoring code, the run logs and the source of this paper are public at
+https://github.com/Chaos-AI-Projects/scheme-harness-checker.
+
 The scoring code regenerates the tables from the committed run logs. Under `paper_eval/results`:
 
 - `hc119-tables.md` holds the four arms of Section 4.6 on Opus 5.5 at C4.

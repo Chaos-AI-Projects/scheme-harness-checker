@@ -1,0 +1,26 @@
+# Read by md2tex.py. The author line is LaTeX, so it may use \\ and \and.
+
+[paper]
+author = '[Author name, affiliation and contact email to be added]'
+
+# One entry per table that needs more than the default. `header` is the table's header row.
+# size: a LaTeX font size. colsep: points between columns. long: may break over pages.
+# widths: one per column, as a fraction of the line, where 0 is as wide as the text.
+
+[[table]]
+header = "name | why it reaches nothing off the list | why it returns"
+size = "footnotesize"
+long = true
+widths = [0.22, 0.31, 0.41]
+
+[[table]]
+header = "version | commit | what it added | runs it gated"
+widths = [0, 0, 0.33, 0.38]
+
+[[table]]
+header = "runs | model and route | results committed | checker"
+widths = [0.25, 0.32, 0.18, 0.15]
+
+[[table]]
+header = "model | conversations | refused | how | programs written | holes found"
+widths = [0, 0, 0, 0.32, 0, 0]

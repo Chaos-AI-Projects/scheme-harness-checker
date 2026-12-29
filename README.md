@@ -328,6 +328,18 @@ npm run typecheck:ts
 
 The differential tests compare the TypeScript port with Scheme verdicts committed under `ts/test/differential/*.oracle.txt`, so they run without Chez. The `regen-*.sh` scripts beside them regenerate those files and need `scheme` on PATH.
 
+## Paper
+
+`paper/preprint.md` is the source of the preprint. `paper/preprint.tex` is generated from it, so edit
+the markdown, or `paper/layout.toml` for the author line and the shape of a table, and run:
+
+```bash
+cd paper
+python3 md2tex.py        # needs markdown-it-py
+tectonic preprint.tex    # or xelatex
+pytest tests             # compares every number in the PDF with the markdown
+```
+
 ## Scope
 
 - **Target language**: Scheme (ChezScheme dialect)

@@ -4,8 +4,8 @@ Three identical ungated runs each solved 78 of 97 tasks, but not the same 78. Tw
 tasks (21.6%) change result across the three. Chance alone moves the gap between two such runs by up to 7.6 points, in either
 direction, 95% of the time.
 
-This is experiment 6 of the HC-113 plan. The result files sit in `hc129/`, apart from `tier_b/`, so no table of the preprint
-counts them yet.
+This is experiment 6 of the HC-113 plan. The result files sit in `hc129/`, apart from `tier_b/`, so the pooled
+tables do not count them. Section 4.9 of the preprint reports them.
 
 ## What ran
 

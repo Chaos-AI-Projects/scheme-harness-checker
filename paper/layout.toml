@@ -27,3 +27,11 @@ widths = [0.25, 0.32, 0.18, 0.15]
 [[table]]
 header = "model | conversations | refused | how | programs written | holes found"
 widths = [0, 0, 0, 0.32, 0, 0]
+
+[[table]]
+header = "model | comparison | paired tasks | ungated only | gated only | gap (pp) | 95% CI (pp) | McNemar p | outside noise"
+colsep = 5
+
+[[table]]
+header = "model | refused r3 | r10 | utility r3 | r10 | gap at r10 (pp) | 95% CI (pp) | McNemar p | outside noise"
+colsep = 5

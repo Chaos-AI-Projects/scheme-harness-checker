@@ -3,8 +3,8 @@
 GPT-6.2 Sol solved 72 of 97 tasks ungated and 75 of 97 behind the gate with three repair turns. The gap is +3.1 points,
 95% CI [-3.2, +9.3], so this run shows no cost from the gate and no gain either. No task was lost to a model error.
 
-This is experiment 7 of the HC-113 plan. The result files sit in `hc128/`, apart from `tier_b/`, so no table of the preprint
-counts them yet.
+This is experiment 7 of the HC-113 plan. The result files sit in `hc128/`, apart from `tier_b/`, so the pooled
+tables do not count them. Section 4.9 of the preprint reports them.
 
 ## What ran
 

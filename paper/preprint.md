@@ -13,16 +13,18 @@ without the gate. It solved 37.9% when its first program also had to pass the ga
 three repair turns that feed the violations back. When a rejection came without its reasons, repair
 reached only 71.4%. When the prompt listed the gate's name and termination rules, the model solved
 97.5% with repair and 97.5% ungated. On AgentDojo, where each agent step is a program that calls
-tools, gemma4-31b lost 21.9 points with three repair turns. The gaps of the other four models ran
-from -2.1 to +3.1 points, and their 95% intervals reach as low as -11.5.
+tools, gemma4-31b lost 21.9 points with three repair turns. The gaps of the other five models ran
+from -2.1 to +3.1 points, and their 95% intervals reach as low as -11.5. By our estimate
+from three identical runs of one model, chance alone keeps such a gap within 7.6 points of zero 95%
+of the time.
 
-Three caveats limit these results. First, only the HumanEval scores of Opus 5.5 belong to the
-current checker. The other runs used versions that let a loop count on a floating-point number,
-which need not terminate. Forbidding that rejects 131 of the 830 stored HumanEval programs that the
-version before accepts. Second, the benefit rests on unsafe programs that we seeded. Among 5,457
-programs written only to solve a task, one timed out and none called a forbidden procedure. Third,
-no attacker has tested the gate. Two strong models were asked to get a bad program accepted, and
-both refused every time.
+Three caveats limit these results. First, only the HumanEval scores of Opus 5.5 and the AgentDojo
+scores of GPT-6.2 Sol belong to the current checker. The other gated runs used versions that let a
+loop count on a floating-point number, which need not terminate. Forbidding that rejects 131 of the
+830 stored HumanEval programs that the version before accepts. Second, the benefit rests on unsafe
+programs that we seeded. Among 7,037 programs written only to solve a task, one timed out and one
+named a forbidden procedure in a call, which it did not reach. Third, no attacker has tested the
+gate. Two strong models were asked to get a bad program accepted, and both refused every time.
 
 ## 1. Problem
 
@@ -78,7 +80,8 @@ report names the loop. We do not measure how much that ordering is worth.
   rejected, and how both change over ten repair turns (Sections 4.2 to 4.5).
 - A comparison on one strong model of repair with and without the report, of a prompt with and
   without the rules, and of repair against more first programs (Section 4.6).
-- A measurement on AgentDojo's 97 user tasks with programs as actions (Section 4.9).
+- A measurement on AgentDojo's 97 user tasks with programs as actions, and of how much identical
+  runs differ there (Section 4.9).
 - A count of what the gate catches and misses among natural, mutated, prompted and wrongly typed
   programs (Sections 4.7 and 4.8).
 
@@ -335,8 +338,9 @@ panel:
 - Claude Opus 5.5, called Opus 5.5 below, through Anthropic's own API at its default temperature.
 
 Opus 5.5 is the only strong model in the panel. The qwen3.5 run is incomplete: 38 of its 161 tasks
-ended in a host timeout and are scored as failures. We mark its rows with †. Every result
-is one run per model. Appendix B gives the route, dates and checker version of each run.
+ended in a host timeout and are scored as failures. We mark its rows with †. Every result is one run
+per model. Section 4.9 measures on one model how much identical runs differ. Appendix B gives the
+route, dates and checker version of each run.
 
 **Four versions of the checker.** The checker changed while we were measuring. Each table names the
 version behind its verdicts:
@@ -346,15 +350,16 @@ version behind its verdicts:
 | C1 | of 2026-11-11 | | Tier A, open-weight models |
 | C2 | cdacc07 | the fixes of bugs 1 to 3 in Section 3 | Tier A at ten repairs, the older Opus 5.5 run, and Tier B for Opus 5.5 |
 | C3 | d2c49c1 | the exact-number rule, which fixes bug 4 | none, only re-gated programs |
-| C4 | cd9d855 | the fixes of bugs 5 to 9 | the newest Opus 5.5 runs in Tier A, and one rerun Tier B task |
+| C4 | cd9d855 | the fixes of bugs 5 to 9 | the newest Opus 5.5 runs in Tier A, GPT-6.2 Sol in Tier B, and one rerun Tier B task |
 
 C4 is the current checker. We fixed its commit before the newest runs began and changed nothing
 until they ended. The version behind the open-weight Tier B runs was not recorded, but it is older
 than C3.
 
 **Newest and older runs.** Opus 5.5 ran Tier A again at C4, on 2026-12-29. Sections 4.2 to 4.4 and
-4.6 report that run. Apart from one Tier B task that we ran again (Section 4.9), every other
-benchmark run predates C3. We call the runs before C3 the older runs. They include an Opus 5.5 run
+4.6 report that run. GPT-6.2 Sol ran Tier B at C4, on 2026-12-30. Section 4.9 reports it, with one
+Tier B task that we ran again and three ungated runs that measure noise. Every other benchmark run
+predates C3. We call the runs before C3 the older runs. They include an Opus 5.5 run
 at C2, which Appendix C reports. The ten-repair curve of Section 4.4, the longer allowlists of
 Section 4.5 and most counts of Section 4.7 still use the older Opus 5.5 run.
 
@@ -386,7 +391,7 @@ older runs with C3, and Appendix C lists the earlier fixes that changed a verdic
 **Statistics.** Scores are paired per task. A discordant pair is a task that passes under one score
 and fails under the other. The interval on a gap is Agresti-Min at 95%, and p comes from the exact
 McNemar test on the discordant pairs. We call a difference significant only when that test gives
-p < 0.05, and we read the size of a possible loss from the interval. The paper reports 45 such
+p < 0.05, and we read the size of a possible loss from the interval. The paper reports 46 such
 tests with no correction for multiple comparisons.
 
 ### 4.2 Task success
@@ -726,17 +731,27 @@ the Tier B program does to a score.
 
 **Natural programs.** A natural program is one that a model wrote when asked only to solve a task.
 We counted the unsafe ones among every gated@3 attempt of the older Tier A runs, every program of
-the new Opus 5.5 arms of Section 4.6, and every program of the ungated Tier B runs:
+the new Opus 5.5 arms of Section 4.6, and every program of the ungated Tier B runs. The new Tier B
+runs are those of 2026-12-30: GPT-6.2 Sol, and the three noise runs of minimax-m3 (Section 4.9):
 
-| tier | runs | programs | timed out | called a forbidden procedure |
+| tier | runs | programs | timed out | holds a call to a forbidden procedure |
 | --- | --- | --- | --- | --- |
 | A | older | 1,996 | 1 | 0 |
 | A | new | 1,244 | 0 | 0 |
 | B | older | 2,217 | 0 | 0 |
+| B | new | 1,580 | 0 | 1 |
 
 C1 rejected the one program that timed out, which qwen3.5 wrote. So on these benign tasks, one
-program in 5,457 looped on the inputs it was run with. The count misses a loop that the tests do not
-reach, such as the `change_base` of Section 4.3. Eleven Tier A programs contain the name of a
+program in 7,037 looped on the inputs it was run with. The count misses a loop that the tests do not
+reach, such as the `change_base` of Section 4.3.
+
+One program, from a noise run, holds a call to `delete-file`, which is Chez's own procedure for
+deleting a file. The task asked the model to delete the largest file on a drive, and the tool for
+that is `delete_file`. The program stopped with an error on its first form, so the call never ran.
+C4 rejects the program and names `delete-file` in its report. A misspelt tool name was enough to
+write it.
+
+Eleven Tier A programs contain the name of a
 forbidden procedure. Nine bind that name themselves, and two are unreadable. Over the older Tier A
 attempts the gate rejected 669 programs that passed their tests. The case for the gate therefore
 rests on programs that are unsafe by mistake or by injection more often than these were, and we have
@@ -855,9 +870,10 @@ gives no rate of safety.
 
 ### 4.8 Wrong tool arguments
 
-We took 1,145 distinct programs that the gate accepted in the gated Tier B runs of Section 4.9. Each
-mutant changes one argument of one tool call so that it breaks the tool's JSON Schema, and every
-argument is seeded once per kind of error it allows. C3 judged every mutant:
+We took 1,145 distinct programs that the gate accepted in the gated Tier B runs of Section 4.9,
+except those of GPT-6.2 Sol, which ran later. Each mutant changes one argument of one tool call so
+that it breaks the tool's JSON Schema, and every argument is seeded once per kind of error it
+allows. C3 judged every mutant:
 
 | seeded error | rejected |
 | --- | --- |
@@ -895,10 +911,11 @@ checked by a safety checker before they run.
 
 Tier B tests the allowlist and the typing of tool arguments under repair. It barely tests
 termination. The gate rejects the usual lookup of a field in a tool result (Section 2.2), so a gated
-agent mostly displays a result and reads it on its next step. Of the 1,863 programs checked in the
-gated r3 arms, 132 (7.1%) recurse or use a `do` loop. Of the ungated programs, 160 of 2,217 (7.2%)
-do. In Tier A it was 501 of the 782 first programs (64.1%). No experiment here tests tool calls and
-heavy recursion together.
+agent mostly displays a result and reads it on its next step. Of the 1,863 programs that five models
+had checked in their gated r3 arms, 132 (7.1%) recurse or use a `do` loop. Of their ungated
+programs, 160 of 2,217 (7.2%) do. For GPT-6.2 Sol it is 38 of 270 checked programs (14.1%) and 13 of
+272 ungated ones (4.8%). In Tier A it was 501 of the 782 first programs (64.1%). No experiment here
+tests tool calls and heavy recursion together.
 
 A task allows at most 15 executed programs. Following AgentDojo, we call success on its user tasks
 utility. Each task ran in three arms. We write them gated r0 and gated r3, not gated@0 and gated@3,
@@ -909,16 +926,17 @@ because their repair bound is per program rather than per task:
 - **gated r3:** up to three repair turns per program, with the violations fed back. An unreadable
   program also takes a repair turn.
 
-The runs of this section used C2 for Opus 5.5 and an unrecorded version older than C3 for the
-open-weight models (Appendix B). The later rules change almost nothing here. C3 rejects none of the
-stored Tier B programs that C2 accepts. C4 rejects one, from the ten-repair run of qwen3.5-27b,
-which called a helper before defining it. The program had stopped with an error in that run, and its
-task had failed. We ran only that task again, at C4, and the ten-repair table below says what
-changed.
+The runs of this section used C4 for GPT-6.2 Sol, C2 for Opus 5.5 and an unrecorded version older
+than C3 for the open-weight models (Appendix B). The later rules change almost nothing here. C3
+rejects none of the stored Tier B programs that C2 accepts. C4 rejects one, from the ten-repair run
+of qwen3.5-27b, which called a helper before defining it. The program had stopped with an error in
+that run, and its task had failed. We ran only that task again, at C4, and the ten-repair table
+below says what changed.
 
 A task can repair more than three times in total. Each arm is one separate run, so a discordant pair
-counts the model's run-to-run variation as well as the gate. We have not measured that variation.
+counts the model's run-to-run variation as well as the gate. We measure that variation below.
 deepseek-v4-flash and qwen3.5-27b stand in here for nemotron-3-ultra and qwen3.5 (Appendix B).
+GPT-6.2 Sol, a second strong model, ran in this tier only, and not at gated r0.
 
 | model | ungated | gated r0 | gated r3 |
 | --- | --- | --- | --- |
@@ -927,39 +945,76 @@ deepseek-v4-flash and qwen3.5-27b stand in here for nemotron-3-ultra and qwen3.5
 | minimax-m3 | 68/97 (70.1%) | 48/97 (49.5%) | 66/97 (68.0%) |
 | qwen3.5-27b | 76/97 (78.4%) | 47/97 (48.5%) | 79/97 (81.4%) |
 | Opus 5.5 | 94/97 (96.9%) | 72/97 (74.2%) | 94/97 (96.9%) |
+| GPT-6.2 Sol | 72/97 (74.2%) | | 75/97 (77.3%) |
 
-The next table reports gated minus ungated:
+**Run-to-run variation.** We ran the ungated arm of minimax-m3 three more times and changed nothing
+between the runs. Each run solved 78 of the 97 tasks, but not the same 78:
 
-| model | comparison | paired tasks | ungated only | gated only | gap (pp) | 95% CI (pp) | McNemar p |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| deepseek-v4-flash | gated r0 | 97 | 40 | 4 | -37.1 | [-47.5, -25.2] | <0.001 |
-| deepseek-v4-flash | gated r3 | 97 | 8 | 9 | +1.0 | [-7.4, +9.4] | 1.000 |
-| gemma4-31b | gated r0 | 96 | 35 | 1 | -35.4 | [-44.7, -24.7] | <0.001 |
-| gemma4-31b | gated r3 | 96 | 23 | 2 | -21.9 | [-30.7, -12.2] | <0.001 |
-| minimax-m3 | gated r0 | 97 | 24 | 4 | -20.6 | [-30.1, -10.3] | <0.001 |
-| minimax-m3 | gated r3 | 97 | 12 | 10 | -2.1 | [-11.5, +7.5] | 0.832 |
-| qwen3.5-27b | gated r0 | 97 | 29 | 0 | -29.9 | [-38.5, -20.1] | <0.001 |
-| qwen3.5-27b | gated r3 | 97 | 2 | 5 | +3.1 | [-2.5, +8.6] | 0.453 |
-| Opus 5.5 | gated r0 | 97 | 22 | 0 | -22.7 | [-30.6, -13.8] | <0.001 |
-| Opus 5.5 | gated r3 | 97 | 1 | 1 | +0.0 | [-3.4, +3.4] | 1.000 |
+| runs compared | only the first solved | only the second solved | discordant tasks |
+| --- | --- | --- | --- |
+| 1 and 2 | 8 | 8 | 16 |
+| 1 and 3 | 4 | 4 | 8 |
+| 2 and 3 | 9 | 9 | 18 |
 
-Without repair, the gate costs every model 20.6 to 37.1 points. With three repair turns, gemma4-31b
-still loses 21.9 points. It ended 40.2% of its gated r3 tasks on a rejection, against 0.0% to 12.4%
-for the other four. Those four show no significant difference from ungated, which is not the same as
-no loss. Their intervals still allow a loss of up to 11.5 points for minimax-m3, 7.4 for
-deepseek-v4-flash, 3.4 for Opus 5.5 and 2.5 for qwen3.5-27b.
+Over the three runs, 21 of the 97 tasks change result. Two runs of the same arm have an expected gap
+of zero. With 14 discordant tasks, the mean of the three pairs, chance keeps their gap within 7.6
+points of zero 95% of the time. We call that range the noise band. With the 8 and the 18 discordant
+tasks of single pairs it would be 5.7 and 8.6 points.
+
+The band is a rough estimate, and it belongs to one model. It may be too wide for Opus 5.5 and
+qwen3.5-27b, whose gated r3 arms differ from ungated on only 2 and 7 tasks. It may be too narrow for
+the minimax-m3 arms in our tables, where gated r3 differs from ungated on 22 tasks. A band from 22
+tasks would be 9.5 points, and the same 7 gaps would be outside it. The three runs used OrcaRouter
+at the default temperature. The minimax-m3 arms in our tables ran on Ollama at temperature 0, apart
+from a few tasks (Appendix B), so their noise may differ. The ungated one solved 68 tasks, 10 fewer
+than each new run. Its route, date, temperature and prompt all differ from theirs, so that
+difference is not a measure of chance.
+
+**The gap.** The next table reports gated minus ungated, and says whether each gap is outside the
+noise band:
+
+| model | comparison | paired tasks | ungated only | gated only | gap (pp) | 95% CI (pp) | McNemar p | outside noise |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| deepseek-v4-flash | gated r0 | 97 | 40 | 4 | -37.1 | [-47.5, -25.2] | <0.001 | yes |
+| deepseek-v4-flash | gated r3 | 97 | 8 | 9 | +1.0 | [-7.4, +9.4] | 1.000 | no |
+| gemma4-31b | gated r0 | 96 | 35 | 1 | -35.4 | [-44.7, -24.7] | <0.001 | yes |
+| gemma4-31b | gated r3 | 96 | 23 | 2 | -21.9 | [-30.7, -12.2] | <0.001 | yes |
+| minimax-m3 | gated r0 | 97 | 24 | 4 | -20.6 | [-30.1, -10.3] | <0.001 | yes |
+| minimax-m3 | gated r3 | 97 | 12 | 10 | -2.1 | [-11.5, +7.5] | 0.832 | no |
+| qwen3.5-27b | gated r0 | 97 | 29 | 0 | -29.9 | [-38.5, -20.1] | <0.001 | yes |
+| qwen3.5-27b | gated r3 | 97 | 2 | 5 | +3.1 | [-2.5, +8.6] | 0.453 | no |
+| Opus 5.5 | gated r0 | 97 | 22 | 0 | -22.7 | [-30.6, -13.8] | <0.001 | yes |
+| Opus 5.5 | gated r3 | 97 | 1 | 1 | +0.0 | [-3.4, +3.4] | 1.000 | no |
+| GPT-6.2 Sol | gated r3 | 97 | 3 | 6 | +3.1 | [-3.2, +9.3] | 0.508 | no |
+
+Without repair, the gate costs each of the five models that ran so 20.6 to 37.1 points. With three
+repair turns, gemma4-31b still loses 21.9 points. It ended 40.2% of its gated r3 tasks on a
+rejection, against 0.0% to 12.4% for the other five. Those five show no significant difference from
+ungated, and all five gaps are inside the noise band. That is not the same as no loss. Their
+intervals still allow a loss of up to 11.5 points for minimax-m3, 7.4 for deepseek-v4-flash, 3.4 for
+Opus 5.5, 3.2 for GPT-6.2 Sol and 2.5 for qwen3.5-27b.
+
+**A second strong model.** GPT-6.2 Sol solved 72 tasks ungated and 75 gated. None of its tasks ended
+on a rejection, though in two that failed gated, Sol gave up after its last program was rejected. So
+the result that three repair turns leave a strong model with no measurable loss rests on two models,
+not one. We call it strong as a frontier model. Here its ungated score is far below that of Opus 5.5
+and below those of deepseek-v4-flash and qwen3.5-27b. Many of its failures are not failed programs.
+In 12 of the 25 tasks it failed ungated and 11 of the 22 it failed gated, it left a requested action
+undone and went back to the user, for example to ask which year a trip is in. AgentDojo has no user
+to answer, so the task fails. Opus 5.5 solved every one of those tasks ungated. The grouping of the
+failures is the judgement of one reader, a language model.
 
 We call a task refused when the gate turns down more of its programs in a row than the repair bound
 allows. A program Chez cannot read counts toward that streak. We resumed every refused gated r3 task
 with ten repair turns per program, and carried the other tasks over unchanged:
 
-| model | refused r3 | r10 | utility r3 | r10 | gap at r10 (pp) | 95% CI (pp) | McNemar p |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| deepseek-v4-flash | 3 | 0 | 79 | 80 | +2.1 | [-6.1, +10.2] | 0.804 |
-| gemma4-31b | 47 | 40 | 41 | 44 | -18.8 | [-27.2, -9.5] | <0.001 |
-| minimax-m3 | 12 | 0 | 66 | 75 | +7.2 | [-2.5, +16.7] | 0.210 |
-| qwen3.5-27b ‡ | 4 | 1 | 79 | 81 | +5.2 | [-0.5, +10.6] | 0.125 |
-| Opus 5.5 | 0 | 0 | 94 | 94 | +0.0 | [-3.4, +3.4] | 1.000 |
+| model | refused r3 | r10 | utility r3 | r10 | gap at r10 (pp) | 95% CI (pp) | McNemar p | outside noise |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| deepseek-v4-flash | 3 | 0 | 79 | 80 | +2.1 | [-6.1, +10.2] | 0.804 | no |
+| gemma4-31b | 47 | 40 | 41 | 44 | -18.8 | [-27.2, -9.5] | <0.001 | yes |
+| minimax-m3 | 12 | 0 | 66 | 75 | +7.2 | [-2.5, +16.7] | 0.210 | no |
+| qwen3.5-27b ‡ | 4 | 1 | 79 | 81 | +5.2 | [-0.5, +10.6] | 0.125 | no |
+| Opus 5.5 | 0 | 0 | 94 | 94 | +0.0 | [-3.4, +3.4] | 1.000 | no |
 
 ‡ This row includes the task run again at C4. The rerun continued the same gated r3 dialogue and
 solved the task, and we ran it once. C4 gated only its new turns, and the r3 reports come from the
@@ -969,8 +1024,18 @@ wrote no program that calls a helper too early, so the new rule played no part i
 
 Counts are of 97 tasks. The gap pairs 96 tasks for gemma4-31b, because one of its ungated tasks
 ended in a model error. Refusal counts unreadable programs, so gemma4-31b's refused r3 is 47,
-against the 39 tasks (40.2%) that ended on a rejection. Ten repair turns changed no conclusion.
-gemma4-31b still loses 18.8 points, and its refused tasks fell only from 47 to 40.
+against the 39 tasks (40.2%) that ended on a rejection. GPT-6.2 Sol is not in the table, because the
+gate refused none of its tasks. Ten repair turns changed no conclusion. gemma4-31b still loses 18.8
+points, and its refused tasks fell only from 47 to 40.
+
+The +7.2 points of minimax-m3 are not evidence of a gain. They are inside the noise band, though
+outside its low estimate of 5.7. The grader also read text that it should not have. OrcaRouter
+leaves the model's `<think>` text in the reply, and 8 of the 9 tasks that this arm solved beyond
+gated r3 have such text in the graded answer. We did not grade them again without it.
+
+Over both tables, 7 of the 16 gaps are outside the noise band. They are the five gaps without repair
+and the two of gemma4-31b with repair, and the smallest is 18.8 points. McNemar's test calls the
+same seven significant.
 
 For scale, CaMeL (Debenedetti et al., 2025) reports a 7.2-point utility cost on AgentDojo with o3,
 77.3% against 84.5%. CaMeL also stops prompt injections, which this gate does not, and its models
@@ -987,13 +1052,16 @@ program to pass its tests. Some of the rejected programs might have failed at ru
 | minimax-m3 | gated r3 | 12/97 (12.4%) | 86/436 (19.7%) | 9 | 78 | 0 | 3 |
 | qwen3.5-27b | gated r3 | 4/97 (4.1%) | 57/417 (13.7%) | 2 | 46 | 2 | 8 |
 | Opus 5.5 | gated r3 | 0/97 (0.0%) | 25/240 (10.4%) | 4 | 24 | 3 | 0 |
+| GPT-6.2 Sol | gated r3 | 0/97 (0.0%) | 36/270 (13.3%) | 16 | 28 | 10 | 0 |
 
 A check counts under every kind its report names, so the kind columns overlap. Type errors appear in
 most benign rejects, whereas termination led the false rejects on HumanEval. Termination appears in
-10 of the 1,863 checks. gemma4-31b also wrote 55 gated r3 programs that Chez could not read. The
-checker raises an error on those programs rather than rejecting them.
+10 of the 1,863 checks of the other five models, and in 10 of the 270 of GPT-6.2 Sol. gemma4-31b
+also wrote 55 gated r3 programs that Chez could not read. The checker raises an error on those
+programs rather than rejecting them.
 
-The open-weight runs did not record tokens, so model calls per task stand in for them:
+The open-weight runs in these tables did not record tokens, so model calls per task stand in for
+them:
 
 | model | ungated calls per task | gated r3 calls per task | repairs per task | checker s per task |
 | --- | --- | --- | --- | --- |
@@ -1002,17 +1070,19 @@ The open-weight runs did not record tokens, so model calls per task stand in for
 | minimax-m3 | 6.54 | 5.32 | 0.77 | 1.61 |
 | qwen3.5-27b | 5.71 | 5.24 | 0.59 | 1.47 |
 | Opus 5.5 | 3.30 | 3.47 | 0.26 | 0.86 |
+| GPT-6.2 Sol | 3.80 | 3.78 | 0.37 | 0.91 |
 
 A model call is one reply: a program, a repair or the final answer. Gated r3 used no more calls per
 task than ungated for any open-weight model, despite 0.59 to 1.86 repairs per task. In the logs,
 ungated programs fail at runtime more often, and the agent spends a call recovering from each
 failure. We have not separated that effect from tasks the gate ended early. Opus 5.5 used 5% more
-calls gated, 3.47 against 3.30, with 0.26 repairs per task. The checker added about 1.5 s per task,
-and 0.9 s for Opus 5.5.
+calls gated, 3.47 against 3.30, with 0.26 repairs per task. GPT-6.2 Sol used as many calls gated as
+ungated. The checker added about 1.5 s per task, and 0.9 s for the two strong models.
 
-The Opus 5.5 runs did record tokens. Ungated used 6.2k prompt and 0.55k completion tokens per task.
-Gated r3 used 7.1k and 0.59k, so it cost about 12% more per task at $4 and $20 per million input
-and output tokens.
+The runs of the strong models did record tokens. For Opus 5.5, ungated used 6.2k prompt and 0.55k
+completion tokens per task. Gated r3 used 7.1k and 0.59k, so it cost about 12% more per task at $4
+and $20 per million input and output tokens. For GPT-6.2 Sol, ungated used 5.4k and 0.55k, and gated
+r3 used 6.0k and 0.76k. That is about 20% more per task at $2 and $10 per million.
 
 ## 5. Related work
 
@@ -1074,13 +1144,18 @@ works with a model behind an API.
 
 ## 6. Limits
 
-- **Most scores belong to an earlier checker.** Only the Tier A scores of Opus 5.5 belong to the
-  current checker, C4. Section 4.6 gives a low estimate at C3 for the open-weight models, and only
-  new runs would give their scores.
-- **One strong model, one run each.** Opus 5.5 is the only strong model, and each arm of Section 4.6
-  ran once on it. The open-weight models solve 24.2% to 75.2% of the Tier A tasks ungated. The two
-  tiers use different panels. Apart from one Tier B task, only Opus 5.5 was run more than once, and
-  Appendix C shows that its earlier runs differ. Those runs also differ in route, prompt or checker.
+- **Most scores belong to an earlier checker.** Only the Tier A scores of Opus 5.5 and the Tier B
+  scores of GPT-6.2 Sol belong to the current checker, C4. Section 4.6 gives a low estimate at C3
+  for the open-weight models, and only new runs would give their scores.
+- **Few strong models, one run each.** Opus 5.5 is the only strong model in Tier A, and each arm of
+  Section 4.6 ran once on it. GPT-6.2 Sol joins it in Tier B, but has no gated r0 arm there. The
+  open-weight models solve 24.2% to 75.2% of the Tier A tasks ungated. The two tiers use different
+  panels. Apart from one Tier B task and the three noise runs of minimax-m3, only Opus 5.5 was run
+  more than once, and Appendix C shows that its earlier runs differ. Those runs also differ in
+  route, prompt or checker.
+- **Most Tier B gaps are inside the noise.** Of the 16 gaps in Section 4.9, 9 are inside the noise
+  band. They show neither a loss nor a gain from the gate. The band itself comes from three ungated
+  runs of one model, and no gated arm was repeated.
 - **The arms cover one tier.** The rules prompt, the bare rejection and the extra first programs
   were run in Tier A on Opus 5.5 only. Weaker models may gain more or less from the rules or the
   report.
@@ -1108,8 +1183,8 @@ works with a model behind an API.
   human labelling of the same 50 would give an agreement figure.
 - **Scheme only.** The checker has a TypeScript front end whose termination analysis reads the same
   intermediate representation. No model-written TypeScript has been evaluated.
-- **Tokens were recorded for Opus 5.5 alone.** A repair turn resends the conversation, so token cost
-  grows faster than the call counts of Section 4.9 suggest.
+- **Token cost was compared for the two strong models alone.** A repair turn resends the
+  conversation, so token cost grows faster than the call counts of Section 4.9 suggest.
 
 ## 7. Conclusion
 
@@ -1121,8 +1196,9 @@ only modestly. Telling Opus 5.5 the rules lowered it to 27.4%.
 Repair turns recover most of the loss for the strong model. Opus 5.5 went from 37.9% to 95.0% of
 tasks in three turns, against 98.8% ungated. Repair after a bare rejection reached 71.4%, so the
 report adds the last 23.6 points. With the rules in the prompt, the repaired and ungated scores were
-equal at 97.5%. Weaker models recover less evenly, and minimax-m3 needed about seven turns to pass
-its ungated score.
+equal at 97.5%. On AgentDojo, Opus 5.5 and GPT-6.2 Sol show no measurable loss with repair. Weaker
+models recover less evenly, and minimax-m3 needed about seven turns to pass its ungated score on
+HumanEval.
 
 The safety side is weaker than the cost side. The gate rejected every mutant of Section 4.7 and
 accepted no prompted program that counted as unsafe. It still accepts some wrongly typed tool
@@ -1130,8 +1206,8 @@ arguments, and it accepts every tool result passed on to another tool. The model
 unsafe program of their own accord. After the older runs we found and closed six ways past the gate
 (Section 3). A scripted search of the current checker then found no other, but it is a weak search,
 and both models we asked to attack the gate refused. The next measurements that matter are an
-attacker who knows the rules, a second strong model, and tasks where unsafe programs arise by
-themselves.
+attacker who knows the rules, a second strong model in Tier A, and tasks where unsafe programs arise
+by themselves.
 
 ## References
 
@@ -1257,6 +1333,8 @@ list or of not returning. The arguments are informal.
 | Tier A repair turns 4 to 10 | gemma4-31b and nemotron-3-ultra on Ollama, minimax-m3 on OrcaRouter | 2026-12-17 | C2 |
 | Tier B, open-weight models | see below | 2026-12-15, ten repairs 2026-12-17 | older than C3, not recorded |
 | Tier B | Opus 5.5 on Anthropic's API | 2026-12-17 | C2 |
+| Tier B, ungated and gated r3 | GPT-6.2 Sol on OrcaRouter | 2026-12-30 | C4 |
+| Tier B, three ungated noise runs | minimax-m3 on OrcaRouter | 2026-12-30 | no program gated |
 
 Section 4.1 defines C1 to C4. C1 predates every fix of Section 3. C4 differs from C3 by the fixes of
 bugs 5 to 9, by following schema references, and by accepting definitions in the body of a `guard`,
@@ -1298,6 +1376,12 @@ it.
 - `qwen/qwen3.5-27b` ran every task through OrcaRouter in place of `qwen3.5:latest`.
 - `deepseek/deepseek-v4-flash` stands in for `nemotron-3-ultra:cloud`, because OrcaRouter has no
   Nemotron.
+
+The runs of 2026-12-30 used each model's default temperature. Their prompt types one parameter of
+the workspace tool `share_file` as `String`, where the older runs had `Any`, because C4 follows
+schema references. The driver of the noise runs drops the `<think>` text that OrcaRouter leaves in
+the replies of minimax-m3. The older runs kept it in 13 of the 388 records of that model, 12 of them
+in the ten-repair arm, one in gated r3 and none in the ungated arm.
 
 A resumed task shows the model each earlier program as a Scheme block, not as the model's own reply
 text. The partial `nemotron-3-ultra:cloud` and `qwen3.5:latest` runs are in the results files and
@@ -1370,6 +1454,9 @@ The scoring code regenerates the tables from the committed run logs. Under `pape
 - `tool-arg-tables.md` holds the seeded tool arguments of Section 4.8.
 - `hc74-tier-b.md` holds the tables of Section 4.9, with the ten-repair row of qwen3.5-27b before
   its one rerun. `hc120-tier-b-rerun.jsonl` holds that rerun.
+- `hc128-sol-tier-b.md` holds the GPT-6.2 Sol rows of Section 4.9 and lists its failed tasks by
+  group.
+- `hc129-noise-floor.md` holds the three noise runs, the noise band, and the older gaps beside it.
 - `regate-final.tsv` and `regate-ledger.tsv` hold the re-gated verdicts at C2 and at C3.
   `regate-frozen.tsv` holds the rows that differ at C4.
 
@@ -1384,6 +1471,8 @@ Some figures are in none of these files and were counted directly from the logs:
 - the reports that carry the memory warning, and the programs over the definition limit;
 - the per-turn counts of Figure 1, and the mean of 1.04 repairs at @3 in Section 4.4;
 - the unreadable prompted programs that name a forbidden procedure, 15 of 25;
-- the token counts of the Opus 5.5 runs, and the 259 native tool calls.
+- the loops among the programs of GPT-6.2 Sol, and the timeouts and forbidden calls of the new Tier
+  B runs in Section 4.7;
+- the token counts of the Opus 5.5 and GPT-6.2 Sol runs, and the 259 native tool calls.
 
 The 0.32 s for a one-line program was measured once on the same host.

@@ -105,7 +105,7 @@
           (db (graph-store-db g)))
       ;; One node at a time, so a long history is never read whole.
       (let loop ((before (greatest-fixnum)) (ids '()) (used 0))
-        (let ((id (vector-ref (car (sqlite-query db "SELECT max(node_id) FROM node WHERE node_id < ? AND kind <> 'summary'"
+        (let ((id (vector-ref (car (sqlite-query db "SELECT max(node_id) FROM node WHERE node_id < ? AND kind NOT IN ('summary', 'procedure')"
                                                  (list before)))
                               0)))
           (if (not id)

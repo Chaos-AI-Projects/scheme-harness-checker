@@ -557,6 +557,49 @@
        (r (graph-record-reply! g u (list u) "done")))
   (assert-equal "with --segment input no step is placed" (map (lambda (id) (group-at g id)) (list u r)) (list u r)))
 
+(display "\nTest 21: with graph-procedures? on, a program that ran leaves its procedures\n")
+;; Records one call of tool and what it returned.
+(define (record-program! g tool code)
+  (let* ((input (vector (cons "code" code)))
+         (calls (graph-record-calls! g '() '()
+                  (list (vector (cons "type" "tool_use") (cons "id" "p") (cons "name" tool) (cons "input" input))))))
+    (graph-record-results! g calls
+      (list (vector (cons "type" "tool_result") (cons "tool_use_id" "p")
+                    (cons "content" (if (string=? tool "execute_scheme_code") (eval-scheme code) "{\"result\": \"1\"}")))))))
+(define (stored-procedures g)
+  (map (lambda (id) (graph-node-description (graph-store-get g id))) (graph-store-procedures g)))
+(define double "(define (double x) (* 2 x)) (double 4)")
+(let ((g (make-graph-store ":memory:")))
+  (graph-record-input! g "Double a number. Quickly.")
+  (record-program! g "execute_scheme_code" double)
+  (assert-equal "off, nothing is stored" (graph-store-count g) 3)
+  (parameterize ((graph-procedures? #t))
+    (assert-equal "the ids returned are the results' alone"
+                  (map (lambda (id) (graph-node-kind (graph-store-get g id)))
+                       (record-program! g "execute_scheme_code" double))
+                  '("tool_result"))
+    (assert-equal "on, it is, for the user's task" (stored-procedures g)
+                  '("(double x)\nWritten for: Double a number.\nExample: (double 4) => 8"))
+    (assert-equal "as one that only ran"
+                  (graph-node-label (graph-store-get g (car (graph-store-procedures g))))
+                  "procedure, ran, not proven correct")
+    (record-program! g "execute_scheme_code" "(define (bad x) (car x)) (bad 5)")
+    (record-program! g "execute_scheme_code" "(define (worse x) (system x)) (worse \"ls\")")
+    (record-program! g "other" "(define (elsewhere) 1)")
+    (assert-equal "not one that raised, was refused or went to another tool"
+                  (length (stored-procedures g)) 1)))
+(parameterize ((graph-procedures? #t) (graph-segment-group? #t))
+  (let ((g (make-graph-store ":memory:")))
+    (graph-record-input! g "Halve a number.")
+    ;; A question the model asked, and the user's answer.
+    (graph-record-results! g
+      (graph-record-calls! g '() '()
+        (list (vector (cons "type" "tool_use") (cons "id" "q") (cons "name" "ask_user") (cons "input" (vector)))))
+      (list (vector (cons "type" "tool_result") (cons "tool_use_id" "q") (cons "content" "round down"))))
+    (record-program! g "execute_scheme_code" "(define (halve x) (quotient x 2))")
+    (assert-equal "the task is what the user typed, not an answer" (stored-procedures g)
+                  '("(halve x)\nWritten for: Halve a number."))))
+
 (display "\nTest 11: an agent without a graph store writes nothing\n")
 (remove-db path)
 (let* ((g (make-graph-store path))

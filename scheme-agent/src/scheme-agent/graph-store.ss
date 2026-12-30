@@ -3,7 +3,7 @@
 ;; it replaced a memory store, a knowledge base and a saved conversation.
 ;;
 ;; Every step the agent takes is a node: an input, a reasoning block, a
-;; tool call, a tool result, a reply or a note. A node never changes
+;; tool call, a tool result, a reply or a note. A step never changes
 ;; except for its description. There is no session column; every
 ;; conversation sits in the same tables, joined by one `follows` chain
 ;; that this library writes itself, so recency needs no session.
@@ -24,6 +24,15 @@
 ;; It is derived from the steps, so unlike them it may be rewritten or
 ;; deleted. It is searchable, and nothing else here sees it: it is not in
 ;; the follows chain, the newest nodes, the pending nodes or a spread.
+;;
+;; A procedure is the last kind: Scheme code that the agent wrote and the
+;; checker accepted, kept to be loaded again (procedures.ss splits it from
+;; its program). It is no step, so like a summary it is outside all that is
+;; said of steps here, and it has no edge but one from a note that corrects
+;; it. Only a search for the kind procedure finds it. Its source says what
+;; is known of it: graded, when a grader found the program right, or ran.
+;; The procedure table holds its name and whether it is the current one of
+;; that name; the others are hidden as revised notes are.
 ;;
 ;; Every step is in one group, kept in step_group under a node id that
 ;; names it. graph-store-set-groups! writes them all: a group with a
@@ -73,6 +82,8 @@
           graph-store-pass-waiting
           graph-store-revised-ids
           graph-store-revisers
+          graph-store-add-procedure!
+          graph-store-procedures
           graph-node?
           graph-node-id
           graph-node-kind
@@ -89,7 +100,8 @@
   (import (chezscheme)
           (scheme-agent sqlite)
           (scheme-agent fts)
-          (scheme-agent louvain))
+          (scheme-agent louvain)
+          (scheme-agent util))
 
   (define-record-type graph (fields path db))
   (define (graph-store? x) (graph? x))
@@ -115,19 +127,23 @@
   ;; Schema
   ;; -------------------------------------------------------------------------
 
-  ;; The node and edge tables under these names. An upgrade builds the new
-  ;; ones beside the old.
-  (define (tables node edge)
+  ;; The node table under this name.
+  (define (node-table name)
     (string-append "
-    CREATE TABLE " node " (
+    CREATE TABLE " name " (
       node_id     INTEGER PRIMARY KEY AUTOINCREMENT,
       kind        TEXT NOT NULL CHECK (kind IN
-                    ('input','reasoning','tool_call','tool_result','reply','note','summary')),
+                    ('input','reasoning','tool_call','tool_result','reply','note','summary',
+                     'procedure')),
       body        TEXT NOT NULL,
       description TEXT NOT NULL,
       pending     INTEGER NOT NULL CHECK (pending IN (0, 1)),
       at          INTEGER NOT NULL,
-      source      TEXT);
+      source      TEXT);"))
+
+  ;; It and the edge table. An upgrade builds the new ones beside the old.
+  (define (tables node edge)
+    (string-append (node-table node) "
     CREATE TABLE " edge " (
       src         INTEGER NOT NULL REFERENCES node(node_id),
       dst         INTEGER NOT NULL REFERENCES node(node_id),
@@ -139,12 +155,8 @@
       PRIMARY KEY (src, dst, kind),
       CHECK (src <> dst));"))
 
-  ;; What hangs off those tables. split holds one row, the greatest node id
-  ;; when the graph was last split into groups.
-  (define indexes "
-    CREATE INDEX edge_dst ON edge(dst);
-    CREATE TABLE split (node_id INTEGER NOT NULL);
-    INSERT INTO split VALUES (0);
+  ;; Keeps node_fts in step with the node table.
+  (define triggers "
     CREATE TRIGGER node_ai AFTER INSERT ON node BEGIN
       INSERT INTO node_fts(rowid, description) VALUES (new.node_id, new.description);
     END;
@@ -156,8 +168,15 @@
     CREATE TRIGGER node_ad AFTER DELETE ON node BEGIN
       INSERT INTO node_fts(node_fts, rowid, description)
         VALUES ('delete', old.node_id, old.description);
-    END;
-    PRAGMA user_version = 3;")
+    END;")
+
+  ;; What hangs off those tables. split holds one row, the greatest node id
+  ;; when the graph was last split into groups.
+  (define indexes (string-append "
+    CREATE INDEX edge_dst ON edge(dst);
+    CREATE TABLE split (node_id INTEGER NOT NULL);
+    INSERT INTO split VALUES (0);" triggers "
+    PRAGMA user_version = 3;"))
 
   (define schema
     (string-append (tables "node" "edge")
@@ -202,6 +221,25 @@
     INSERT INTO pass_summary SELECT node_id FROM node WHERE kind = 'summary' AND pending = 1;
     PRAGMA user_version = 5;")
 
+  ;; Lets a node be a procedure. The node table is copied, for its CHECK, and
+  ;; the copy goes on counting ids where the old one was, so the id of a
+  ;; summary deleted since is not given out again.
+  (define add-procedures
+    (string-append (node-table "node_new") "
+    INSERT INTO node_new (node_id, kind, body, description, pending, at, source)
+      SELECT node_id, kind, body, description, pending, at, source FROM node;
+    DELETE FROM sqlite_sequence WHERE name = 'node_new';
+    INSERT INTO sqlite_sequence SELECT 'node_new', seq FROM sqlite_sequence WHERE name = 'node';
+    DROP TABLE node;
+    ALTER TABLE node_new RENAME TO node;" triggers "
+    CREATE TABLE procedure (
+      node_id INTEGER PRIMARY KEY REFERENCES node(node_id),
+      name    TEXT NOT NULL,
+      current INTEGER NOT NULL CHECK (current IN (0, 1)));
+    CREATE INDEX procedure_name ON procedure(name);
+    CREATE UNIQUE INDEX procedure_current ON procedure(name) WHERE current = 1;
+    PRAGMA user_version = 7;"))
+
   ;; What the edge between two steps recorded at these times weighs: 1 with
   ;; no gap, 0.5 at follows-half-gap, 0.18 at a day, 0.10 at 30 days. It
   ;; falls with the log of the gap, because steps of one run are seconds
@@ -224,6 +262,9 @@
                  WHERE e.kind = 'follows'" '()))
     (sqlite-exec db "PRAGMA user_version = 6"))
 
+  ;; What a node must be to count as a step, in SQL.
+  (define a-step "kind NOT IN ('summary', 'procedure')")
+
   ;; Writes the groups that summaries cover, then small, lists of steps
   ;; under their first, then every step in neither as its own.
   (define (write-step-groups! db small)
@@ -234,8 +275,8 @@
                             (sqlite-run db "INSERT INTO step_group VALUES (?, ?)" (list m (apply min grp))))
                           grp))
               small)
-    (sqlite-exec db "INSERT INTO step_group SELECT node_id, node_id FROM node
-                     WHERE kind <> 'summary' AND node_id NOT IN (SELECT node_id FROM step_group)"))
+    (sqlite-exec db (string-append "INSERT INTO step_group SELECT node_id, node_id FROM node
+                     WHERE " a-step " AND node_id NOT IN (SELECT node_id FROM step_group)")))
 
   (define (source-column? db)
     (pair? (sqlite-query db "SELECT 1 FROM pragma_table_info('node') WHERE name = 'source'" '())))
@@ -282,6 +323,9 @@
         (when (< (user-version db) 6)
           (call-with-sqlite-transaction db
             (lambda () (weigh-follows! db))))
+        (unless (table? db "procedure")
+          (call-with-sqlite-transaction db
+            (lambda () (sqlite-exec db add-procedures))))
         (sqlite-exec db "PRAGMA foreign_keys = ON")
         (make-graph path db))))
 
@@ -304,11 +348,15 @@
 
   ;; What a model is shown as the node's kind: "user" for the user's words,
   ;; "result <tool>" for any other tool result, or "result" when its tool is
-  ;; not known, and the kind itself for the rest. The user's words are an
+  ;; not known, what is known of a procedure, and the kind itself for the rest. The user's words are an
   ;; input or what the ask_user tool returned.
   (define (graph-node-label n)
     (let ((kind (graph-node-kind n)) (source (graph-node-source n)))
       (cond ((string=? kind "input") "user")
+            ((string=? kind "procedure")
+             (if (equal? source "graded")
+                 "procedure, graded correct"
+                 "procedure, ran, not proven correct"))
             ((not (string=? kind "tool_result")) kind)
             ((not source) "result")
             ((string=? source "ask_user") "user")
@@ -338,13 +386,13 @@
     ;; A negative LIMIT means no limit to SQLite, hence the max.
     (map (lambda (r) (vector-ref r 0))
          (sqlite-query (graph-db g)
-           "SELECT node_id FROM node WHERE kind <> 'summary' ORDER BY node_id DESC LIMIT ?" (list (max n 0)))))
+           (string-append "SELECT node_id FROM node WHERE " a-step " ORDER BY node_id DESC LIMIT ?") (list (max n 0)))))
 
   ;; Ids of nodes still carrying a stand-in description, oldest first.
   (define (graph-store-pending g)
     (map (lambda (r) (vector-ref r 0))
          (sqlite-query (graph-db g)
-           "SELECT node_id FROM node WHERE pending = 1 AND kind <> 'summary' ORDER BY node_id" '())))
+           (string-append "SELECT node_id FROM node WHERE pending = 1 AND " a-step " ORDER BY node_id") '())))
 
   ;; Writes a node and its follows edge to the node before it, in one
   ;; transaction. An empty body is allowed (a tool may print nothing); its
@@ -371,8 +419,8 @@
            (lambda ()
              ;; let*, not let: prev must be read before the insert.
              (let* ((prev (sqlite-query db
-                            "SELECT node_id, at FROM node WHERE kind <> 'summary'
-                             ORDER BY node_id DESC LIMIT 1" '()))
+                            (string-append "SELECT node_id, at FROM node WHERE " a-step
+                                           " ORDER BY node_id DESC LIMIT 1") '()))
                    (id (vector-ref
                         (car (sqlite-query db
                                "INSERT INTO node (kind, body, description, pending, at, source)
@@ -387,16 +435,17 @@
                (sqlite-run db "INSERT INTO step_group VALUES (?, ?)" (list id id))
                id)))))))
 
+  (define (check-description who text)
+    (cond ((blank? text) (error who "description must not be empty"))
+          ((> (string-length text) graph-description-limit)
+           (error who (format "description is ~a characters; the limit is ~a"
+                              (string-length text) graph-description-limit)))))
+
   ;; Replaces a node's description and clears its pending flag. A summary
   ;; leaves the list of the pass, so that one pass writes it once. Returns
   ;; #f when no node has this id.
   (define (graph-store-set-description! g id text)
-    (cond ((blank? text)
-           (error 'graph-store-set-description! "description must not be empty"))
-          ((> (string-length text) graph-description-limit)
-           (error 'graph-store-set-description!
-                  (format "description is ~a characters; the limit is ~a"
-                          (string-length text) graph-description-limit))))
+    (check-description 'graph-store-set-description! text)
     (call-with-sqlite-transaction (graph-db g)
       (lambda ()
         (sqlite-run (graph-db g) "DELETE FROM pass_summary WHERE node_id = ?" (list id))
@@ -459,8 +508,8 @@
   ;; Nodes whose description matches any word of text, best bm25 first,
   ;; at most k, as (id . score) pairs. bm25 is negative for a match, so
   ;; the score is its negation and higher is better. Given a kind, only
-  ;; nodes of that kind are searched; the symbol step stands for every
-  ;; kind but summary, user for what the user typed: an input, or a
+  ;; nodes of that kind are searched, and without one all but procedures;
+  ;; the symbol step stands for every kind but summary and procedure, user for what the user typed: an input, or a
   ;; result of the ask_user tool, and topic for the steps that related
   ;; edges join: an input, any tool's result or a note.
   (define graph-store-search
@@ -471,20 +520,18 @@
          (if (not q)
              '()
              (map (lambda (r) (cons (vector-ref r 0) (- (vector-ref r 1))))
-                  (if kind
-                      (sqlite-query (graph-db g)
-                        "SELECT node_fts.rowid, bm25(node_fts) FROM node_fts
-                           JOIN node ON node.node_id = node_fts.rowid
-                         WHERE node_fts MATCH ?1 AND (node.kind = ?2 OR (?2 = 'step' AND node.kind <> 'summary')
-                                OR (?2 = 'user' AND (node.kind = 'input' OR
-                                      (node.kind = 'tool_result' AND node.source = 'ask_user')))
-                                OR (?2 = 'topic' AND node.kind IN ('input', 'tool_result', 'note')))
-                         ORDER BY bm25(node_fts), node_fts.rowid LIMIT ?3"
-                        (list q (if (symbol? kind) (symbol->string kind) kind) (max k 0)))
-                      (sqlite-query (graph-db g)
-                        "SELECT rowid, bm25(node_fts) FROM node_fts WHERE node_fts MATCH ?
-                         ORDER BY bm25(node_fts), rowid LIMIT ?"
-                        (list q (max k 0))))))))))
+                  (sqlite-query (graph-db g)
+                    (string-append
+                      "SELECT node_fts.rowid, bm25(node_fts) FROM node_fts
+                         JOIN node ON node.node_id = node_fts.rowid
+                       WHERE node_fts MATCH ?1 AND (node.kind = ?2 OR (?2 = 'step' AND " a-step ")
+                              OR (?2 = 'any' AND node.kind <> 'procedure')
+                              OR (?2 = 'user' AND (node.kind = 'input' OR
+                                    (node.kind = 'tool_result' AND node.source = 'ask_user')))
+                              OR (?2 = 'topic' AND node.kind IN ('input', 'tool_result', 'note')))
+                       ORDER BY bm25(node_fts), node_fts.rowid LIMIT ?3")
+                    (list q (cond ((not kind) "any") ((symbol? kind) (symbol->string kind)) (else kind))
+                          (max k 0)))))))))
 
   ;; The step of a weight on a scale where each step is 10% above the last.
   ;; Weights of one step count as similar. Steps, not a test of each pair,
@@ -517,7 +564,8 @@
   ;; edges first among similar weights, edges walked both ways, as
   ;; (neighbour weight . time). Two edges to one neighbour count once, at the
   ;; stronger weight and that edge's time, or the newer time when they weigh
-  ;; the same. A neighbour for which (skip? neighbour) holds takes no place.
+  ;; the same. A neighbour for which (skip? neighbour) holds takes no place,
+  ;; nor does a procedure.
   (define (strongest-neighbours g id skip?)
     (let ((best (make-eqv-hashtable)))
       (for-each (lambda (r)
@@ -526,6 +574,7 @@
                                      nothing))
                 (sqlite-query (graph-db g)
                   "SELECT dst, weight, at FROM edge WHERE src = ? AND kind <> 'summarises'
+                      AND dst NOT IN (SELECT node_id FROM procedure)
                    UNION ALL
                    SELECT src, weight, at FROM edge WHERE dst = ? AND kind <> 'summarises'"
                   (list id id)))
@@ -581,14 +630,17 @@
       (map (lambda (e) (cons (car e) (cadr e)))
            (sort (newer-first values) (hashtable-entries->alist held)))))
 
-  ;; Ids of the nodes a revision hides: every note some later note
-  ;; revises, and each tool call such a note is result_of. The call holds
-  ;; the note's text in its input, so hiding only the note would leave the
-  ;; old text in context and search.
+  ;; Ids of the nodes a revision hides: every note or procedure some later
+  ;; note revises, each tool call such a note is result_of, and each
+  ;; procedure another of its name replaced. The call holds the note's text
+  ;; in its input, so hiding only the note would leave the old text in
+  ;; context and search.
   (define (graph-store-revised-ids g)
     (map (lambda (r) (vector-ref r 0))
          (sqlite-query (graph-db g)
            "SELECT dst FROM edge WHERE kind = 'revises'
+            UNION
+            SELECT node_id FROM procedure WHERE current = 0
             UNION
             SELECT c.dst FROM edge r
               JOIN edge c ON c.src = r.dst AND c.kind = 'result_of'
@@ -603,6 +655,54 @@
               SELECT src FROM edge WHERE dst = ? AND kind = 'revises'
               UNION SELECT src FROM edge JOIN later ON dst = later.id WHERE kind = 'revises')
             SELECT id FROM later ORDER BY id" (list id))))
+
+  ;; -------------------------------------------------------------------------
+  ;; Procedures
+  ;; -------------------------------------------------------------------------
+
+  ;; Ids of the procedures that are the current ones of their name and that no
+  ;; note corrects, oldest first.
+  (define (graph-store-procedures g)
+    (ids g "SELECT node_id FROM procedure WHERE current = 1 AND NOT EXISTS
+              (SELECT 1 FROM edge WHERE dst = procedure.node_id AND kind = 'revises') ORDER BY node_id"))
+
+  (define (corrected? g id)
+    (pair? (ids g "SELECT src FROM edge WHERE dst = ? AND kind = 'revises'" id)))
+
+  ;; Keeps the code of the procedure name, with all it needs to run, as the
+  ;; current one of that name. Code already kept under the name, compared as
+  ;; data so that spaces and comments do not count, is not written again: its
+  ;; node is current once more, and is graded if it is so now. Returns the
+  ;; node's id, or #f, changing nothing, when a note corrects that very code.
+  (define graph-store-add-procedure!
+    (case-lambda
+      ((g name code description graded?)
+       (graph-store-add-procedure! g name code description graded? (now)))
+      ((g name code description graded? at)
+       (check-description 'graph-store-add-procedure! description)
+       (let* ((db (graph-db g))
+              (data (read-all-data code))
+              (source (if graded? "graded" "ran")))
+         (call-with-sqlite-transaction db
+           (lambda ()
+             (let ((same (find (lambda (id) (equal? data (read-all-data (graph-node-body (graph-store-get g id)))))
+                               (ids g "SELECT node_id FROM procedure WHERE name = ? ORDER BY node_id" name))))
+               (cond
+                 ((and same (corrected? g same)) #f)
+                 (else
+                  (sqlite-run db "UPDATE procedure SET current = 0 WHERE name = ?" (list name))
+                  (cond
+                    (same
+                     (sqlite-run db "UPDATE procedure SET current = 1 WHERE node_id = ?" (list same))
+                     (when graded?
+                       (sqlite-run db "UPDATE node SET source = 'graded' WHERE node_id = ?" (list same)))
+                     same)
+                    (else
+                     (let ((id (car (ids g "INSERT INTO node (kind, body, description, pending, at, source)
+                                            VALUES ('procedure', ?, ?, 0, ?, ?) RETURNING node_id"
+                                         code description at source))))
+                       (sqlite-run db "INSERT INTO procedure VALUES (?, ?, 1)" (list id name))
+                       id))))))))))))
 
   ;; -------------------------------------------------------------------------
   ;; Groups and their summaries
@@ -625,8 +725,8 @@
 
   ;; How many steps were written since graph-store-set-groups! last ran.
   (define (graph-store-unsplit-count g)
-    (car (ids g "SELECT count(*) FROM node
-                 WHERE kind <> 'summary' AND node_id > (SELECT node_id FROM split)")))
+    (car (ids g (string-append "SELECT count(*) FROM node
+                 WHERE " a-step " AND node_id > (SELECT node_id FROM split)"))))
 
   ;; Begins a summary pass: its work is every summary that waits now.
   (define (graph-store-begin-pass! g)
@@ -639,8 +739,8 @@
 
   ;; How many steps were written since the last pass began.
   (define (graph-store-steps-since-pass g)
-    (car (ids g "SELECT count(*) FROM node
-                 WHERE kind <> 'summary' AND node_id > (SELECT node_id FROM pass)")))
+    (car (ids g (string-append "SELECT count(*) FROM node
+                 WHERE " a-step " AND node_id > (SELECT node_id FROM pass)"))))
 
   ;; Ids of the summaries the last pass has still to write.
   (define (graph-store-pass-waiting g)
@@ -727,9 +827,11 @@
   ;; -------------------------------------------------------------------------
 
   ;; The edges that say what belongs together. follows joins all steps in
-  ;; time and recalled joins an input to whatever its context held.
+  ;; time and recalled joins an input to whatever its context held. A
+  ;; procedure is in no group; its one edge leads to it.
   (define grouping-edges
-    "(SELECT src, dst, weight FROM edge WHERE kind NOT IN ('follows', 'recalled', 'summarises'))")
+    "(SELECT src, dst, weight FROM edge WHERE kind NOT IN ('follows', 'recalled', 'summarises')
+        AND dst NOT IN (SELECT node_id FROM procedure))")
 
   ;; Those edges as lists (src dst weight), for a full split.
   (define (graph-store-grouping-edges g)

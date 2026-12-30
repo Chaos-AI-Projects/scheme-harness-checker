@@ -28,6 +28,9 @@
 ;;
 ;; and each step is then placed in a group, by graph-place!.
 ;;
+;; With graph-procedures? on, a program that ran without an error also
+;; leaves its procedures in the graph, beside the steps (procedures.ss).
+;;
 ;; Edges point from the newer node to the older one, as follows does.
 ;; Each node and edge is its own transaction: a turn torn by an error
 ;; keeps what it recorded before the error.
@@ -42,6 +45,7 @@
           graph-related-limit
           graph-related-floor
           graph-segment-group?
+          graph-procedures?
           graph-next-received
           graph-asked
           graph-current-received
@@ -50,7 +54,9 @@
           (scheme-agent graph-store)
           (scheme-agent fts)
           (scheme-agent llm-client)
+          (scheme-agent procedures)
           (scheme-agent sqlite)
+          (scheme-agent tools scheme-eval)
           (scheme-agent util)
           (chaos json))
 
@@ -67,6 +73,9 @@
 
   ;; Whether --segment group is on.
   (define graph-segment-group? (make-parameter #f))
+
+  ;; Whether the procedures of a program that ran are kept.
+  (define graph-procedures? (make-parameter #f))
 
   ;; What the next response points at, after a batch of results was recorded
   ;; under these ids. A batch of none leaves it as it was.
@@ -294,6 +303,35 @@
               (graph-place! g id)
               (loop (cdr blocks) (cons (cons (content-block-tool-id block) id) acc)))))))
 
+  ;; The line the user typed last, "" when there is none. An answer to
+  ;; ask_user is joined to its call and is no such line.
+  (define (newest-line g)
+    (let ((rows (sqlite-query (graph-store-db g)
+                  "SELECT body FROM node WHERE kind = 'input' OR
+                     (kind = 'tool_result' AND source = 'ask_user' AND NOT EXISTS
+                       (SELECT 1 FROM edge WHERE src = node.node_id AND kind = 'result_of'))
+                   ORDER BY node_id DESC LIMIT 1" '())))
+      (if (pair? rows) (vector-ref (car rows) 0) "")))
+
+  ;; With graph-procedures? on, keeps the procedures of the program that this
+  ;; call of execute_scheme_code ran, if it ran to its end. Nothing graded it.
+  (define (record-procedures! g call-id result)
+    (when (graph-procedures?)
+      (let ((call (graph-store-get g call-id)))
+        (when (and (equal? (graph-node-source call) "execute_scheme_code") (ran? result))
+          (store-program-procedures! g (call-code call) (newest-line g) #f sandbox-evaluate)))))
+
+  ;; Only a program that ran to its end has the field result.
+  (define (ran? result)
+    (let ((obj (guard (e (#t #f)) (json-read (open-input-string result)))))
+      (and (vector? obj) (json-ref obj "result" #f) #t)))
+
+  ;; The program in the body of a call that call-body wrote.
+  (define (call-code call)
+    (let ((p (open-input-string (graph-node-body call))))
+      (let skip () (unless (char=? (read-char p) #\space) (skip)))
+      (json-ref (json-read p) "code")))
+
   ;; Writes one tool_result node per result, joined to its call through
   ;; calls, the alist graph-record-calls! returned, and carrying the call's
   ;; source. A result whose call is missing from it is still written,
@@ -312,7 +350,8 @@
                  (id (graph-store-add-node! g "tool_result" body #f
                        (if (and (equal? tool "ask_user") (json-ref r "is_error" #f)) #f tool))))
             (when call
-              (graph-store-add-edge! g id (cdr call) "result_of" 1.0))
+              (graph-store-add-edge! g id (cdr call) "result_of" 1.0)
+              (record-procedures! g (cdr call) body))
             (graph-relate! g id)
             (graph-place! g id)
             (loop (cdr rs) (cons id ids))))))

@@ -472,4 +472,14 @@
   (assert-equal "a question that finds a revised note brings its correction, summary or not"
                 (select-on g "postgres" 1000) '(4 5)))
 
+(display "\nA stored procedure is no part of the context, whatever its words\n")
+(define (with-procedure add?)
+  (let ((g (make-graph-store ":memory:")))
+    (graph-store-add-node! g "note" "take the first items" 1000)
+    (when add? (graph-store-add-procedure! g "take-k" "(define (take-k) 1)" "take the first items" #t 1000))
+    (graph-store-add-node! g "reply" "done" 1000)
+    (map (lambda (id) (graph-node-body (graph-store-get g id))) (select-on g "take the first items" 1000))))
+(assert-equal "the tail passes it over, and the search does" (with-procedure #t) (with-procedure #f))
+(assert-equal "which finds the steps" (with-procedure #t) '("take the first items" "done"))
+
 (test-exit)

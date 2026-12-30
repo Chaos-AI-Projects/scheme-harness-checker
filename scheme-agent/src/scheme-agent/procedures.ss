@@ -1,0 +1,301 @@
+;; procedures.ss
+;; Splits a Scheme program into its top-level procedures and keeps each in
+;; the graph memory, so that a later program can load it.
+;;
+;; A program here is one the checker accepted. In such a program only
+;; (define name value) and (define (name . args) body ...) at the top level
+;; bind a name, and no name is defined twice.
+;;
+;; The code kept for a procedure is every definition it needs, as written
+;; and in program order, its own among them. Needs are found by name: every
+;; symbol outside a quote that the program defines. A local variable of such
+;; a name brings a definition that is not needed, which does no harm.
+;;
+;; A procedure is left out when the program may have changed a value it needs
+;; before it was called: loaded alone, it would find that value as first
+;; defined. One that is nested in another is no top-level procedure.
+
+(library (scheme-agent procedures)
+  (export program-procedures
+          found-procedure-name
+          found-procedure-header
+          found-procedure-comment
+          found-procedure-code
+          found-procedure-calls
+          store-program-procedures!
+          procedure-description-limit)
+  (import (chezscheme)
+          (scheme-agent fts)
+          (scheme-agent graph-store)
+          (scheme-agent util))
+
+  ;; The most characters of a description. Three fit in 1,500.
+  (define procedure-description-limit 500)
+  ;; The most characters of each part, so that no part pushes out the next.
+  (define part-limit 110)
+  ;; How many of a program's calls are tried for the example.
+  (define example-tries 5)
+
+  ;; calls are the program's expressions (name arg ...) that use no other
+  ;; name it defines, outermost first.
+  (define-record-type found-procedure (fields name header comment code calls))
+
+  ;; One top-level form: its datum, its text and the comment that touches it
+  ;; from above. name is the symbol it defines, or #f.
+  (define-record-type form (fields datum text comment name))
+
+  ;; -------------------------------------------------------------------------
+  ;; Reading a program
+  ;; -------------------------------------------------------------------------
+
+  (define (program-forms code)
+    (let ((port (open-input-string code)))
+      (let loop ((from 0) (acc '()))
+        (let ((datum (read port)))
+          (if (eof-object? datum)
+              (reverse acc)
+              (let-values (((start comment) (skip-comments code from))
+                           ((end) (port-position port)))
+                (loop end (cons (make-form datum (substring code start end) comment (defined-name datum))
+                                acc))))))))
+
+  ;; Where the first line of code after from starts, and the text of the
+  ;; comment lines that end right above it. What is left of the line at from
+  ;; belongs to the form before.
+  (define (skip-comments code from)
+    (let loop ((pos from) (own-line? (= from 0)) (comment '()))
+      (let ((start (skip-spaces code pos)))
+        (if (char=? (string-ref code start) #\;)
+            (let ((end (line-end code start)))
+              (loop (next-line code end) #t
+                    (cond ((not (or own-line? (> (line-ends code pos start) 0))) '())
+                          ;; A blank line parts it from the comment before.
+                          ((> (line-ends code pos start) 0) (list (comment-text code start end)))
+                          (else (cons (comment-text code start end) comment)))))
+            (values start
+                    (if (= 0 (line-ends code pos start)) (string-join (reverse comment) " ") ""))))))
+
+  ;; There is a form after pos, so neither runs off the end.
+  (define (skip-spaces code pos)
+    (if (char-whitespace? (string-ref code pos)) (skip-spaces code (+ pos 1)) pos))
+  (define (line-end code pos)
+    (if (line-end? (string-ref code pos)) pos (line-end code (+ pos 1))))
+  ;; Past the line end at pos; a return and the newline after it are one.
+  (define (next-line code pos)
+    (+ pos (if (and (char=? (string-ref code pos) #\return) (char=? (string-ref code (+ pos 1)) #\newline)) 2 1)))
+
+  ;; The characters that end a comment for read.
+  (define (line-end? c) (memv c '(#\newline #\return #\x85 #\x2028)))
+
+  (define (line-ends code from to)
+    (length (filter line-end? (string->list (substring code from to)))))
+
+  (define (comment-text code start end)
+    (one-line (substring code (let skip ((i start)) (if (and (< i end) (char=? (string-ref code i) #\;)) (skip (+ i 1)) i))
+                         end)))
+
+  ;; The words of s with one space between them.
+  (define (one-line s)
+    (let loop ((cs (string->list s)) (acc '()))
+      (cond ((null? cs)
+             (list->string (reverse (if (and (pair? acc) (char=? (car acc) #\space)) (cdr acc) acc))))
+            ((not (char-whitespace? (car cs))) (loop (cdr cs) (cons (car cs) acc)))
+            ((or (null? acc) (char=? (car acc) #\space)) (loop (cdr cs) acc))
+            (else (loop (cdr cs) (cons #\space acc))))))
+
+  ;; -------------------------------------------------------------------------
+  ;; Definitions and what they need
+  ;; -------------------------------------------------------------------------
+
+  (define (defined-name d)
+    (and (pair? d) (eq? (car d) 'define) (pair? (cdr d))
+         (if (pair? (cadr d)) (caadr d) (cadr d))))
+
+  ;; The ways to call what a definition makes, as (name . args), or '() when
+  ;; it makes no procedure that shows them.
+  (define (headers d)
+    (if (pair? (cadr d))
+        (list (cadr d))
+        (let ((value (and (pair? (cddr d)) (caddr d))))
+          (cond ((not (pair? value)) '())
+                ((eq? (car value) 'lambda) (list (cons (cadr d) (cadr value))))
+                ((eq? (car value) 'case-lambda)
+                 (map (lambda (clause) (cons (cadr d) (car clause))) (cdr value)))
+                (else '())))))
+
+  ;; Calls visit on every pair in d outside a quote.
+  (define (walk visit d)
+    (when (and (pair? d) (not (eq? (car d) 'quote)))
+      (visit d)
+      (let loop ((d d))
+        (when (pair? d)
+          (walk visit (car d))
+          (loop (cdr d))))))
+
+  ;; The symbols in d outside a quote.
+  (define (symbols d)
+    (let ((h (make-eq-hashtable)))
+      (define (note! x) (when (symbol? x) (hashtable-set! h x #t)))
+      (note! d)
+      (walk (lambda (p)
+              (let loop ((p p))
+                (if (pair? p) (begin (note! (car p)) (loop (cdr p))) (note! p))))
+            d)
+      (vector->list (hashtable-keys h))))
+
+  ;; The forms that form needs, itself first.
+  (define (closure form forms)
+    (let loop ((todo (list form)) (found '()))
+      (cond ((null? todo) (reverse found))
+            ((memq (car todo) found) (loop (cdr todo) found))
+            (else
+             (let ((used (symbols (form-datum (car todo)))))
+               (loop (append (cdr todo)
+                             (filter (lambda (f) (and (form-name f) (memq (form-name f) used))) forms))
+                     (cons (car todo) found)))))))
+
+  (define (procedure-form? f) (and (form-name f) (pair? (headers (form-datum f)))))
+
+  ;; Whether a form in forms uses one of names.
+  (define (uses? forms names)
+    (exists (lambda (f) (exists (lambda (s) (memq s names)) (symbols (form-datum f)))) forms))
+
+  ;; The names a form sets.
+  (define (names-set f)
+    (let ((names '()))
+      (walk (lambda (p)
+              (when (and (eq? (car p) 'set!) (pair? (cdr p)))
+                (set! names (cons (cadr p) names))))
+            (form-datum f))
+      names))
+
+  (define (holds-vector? d)
+    (or (vector? d) (and (pair? d) (or (holds-vector? (car d)) (holds-vector? (cdr d))))))
+
+  ;; Whether f is a value that can change while its name stays bound to it:
+  ;; one made with a vector, or with a variable it sets itself. No other
+  ;; data the checker lets a program make can change.
+  (define (changeable? f forms)
+    (and (not (procedure-form? f))
+         (let ((made-of (closure f forms)))
+           (or (uses? made-of '(make-vector vector list->vector set!))
+               (exists (lambda (m) (holds-vector? (form-datum m))) made-of)))))
+
+  ;; Whether the program may change what form needs before it calls form.
+  ;; Only its values and expressions run by themselves. One of them that is
+  ;; not part of needed counts when what it runs both reaches the value and
+  ;; changes some data; which data is not worked out. What form itself changes
+  ;; does not count: a table it fills as it goes is its own business.
+  (define (set-from-outside? form needed forms)
+    (exists (lambda (f)
+              (and (not (memq f needed))
+                   (not (procedure-form? f))
+                   (let* ((reached (closure f forms))
+                          (run (closure f (remq form forms)))
+                          (set (apply append (map names-set run)))
+                          (changes? (uses? run '(set! vector-set! vector-fill!))))
+                     (exists (lambda (n)
+                               (or (memq (form-name n) set)
+                                   (and changes? (memq n reached) (changeable? n forms))))
+                             needed))))
+            forms))
+
+  ;; -------------------------------------------------------------------------
+  ;; A program's procedures
+  ;; -------------------------------------------------------------------------
+
+  ;; The calls of name in forms that no procedure holds.
+  (define (calls name forms)
+    (let ((others (remq name (filter values (map form-name forms)))) (found '()))
+      (for-each
+       (lambda (f)
+         (unless (procedure-form? f)
+           (walk (lambda (p)
+                   (when (and (eq? (car p) name) (list? p)
+                              (not (exists (lambda (s) (memq s others)) (symbols p))))
+                     (set! found (cons p found))))
+                 (form-datum f))))
+       forms)
+      (reverse found)))
+
+  ;; A datum on one line, a quote as '. Only pretty-print writes it so.
+  (define (written datum)
+    (string-trim-right-newline
+     (call-with-string-output-port
+      (lambda (p)
+        (parameterize ((pretty-line-length (greatest-fixnum))
+                       (pretty-one-line-limit (greatest-fixnum))
+                       (print-brackets #f))
+          (pretty-print datum p))))))
+
+  (define (program-procedures code)
+    (let ((forms (program-forms code)))
+      (let loop ((todo forms) (acc '()))
+        (if (null? todo)
+            (reverse acc)
+            (let* ((form (car todo))
+                   (ways (if (form-name form) (headers (form-datum form)) '()))
+                   (needed (if (null? ways) '() (closure form forms))))
+              (loop (cdr todo)
+                    (if (or (null? ways) (set-from-outside? form needed forms))
+                        acc
+                        (cons (make-found-procedure
+                               (symbol->string (form-name form))
+                               (string-join (map written ways) " or ")
+                               (form-comment form)
+                               (string-join (map form-text (filter (lambda (f) (memq f needed)) forms)) "\n")
+                               (calls (form-name form) forms))
+                              acc))))))))
+
+  ;; -------------------------------------------------------------------------
+  ;; Storing them
+  ;; -------------------------------------------------------------------------
+
+  (define (cut s n) (if (> (string-length s) n) (substring s 0 n) s))
+
+  ;; The first sentence of text, on one line. It ends at a . ? or ! before a
+  ;; space, or at a blank line.
+  (define (first-sentence text)
+    (let loop ((cs (string->list text)) (acc '()) (ended? #f) (line-blank? #f))
+      (define (done) (one-line (list->string (reverse acc))))
+      (cond ((null? cs) (done))
+            ((not (char-whitespace? (car cs)))
+             (loop (cdr cs) (cons (car cs) acc) (and (memv (car cs) '(#\. #\? #\!)) #t) #f))
+            ((or ended? (and line-blank? (char=? (car cs) #\newline) (not (string=? (done) "")))) (done))
+            (else (loop (cdr cs) (cons (car cs) acc) #f (or line-blank? (char=? (car cs) #\newline)))))))
+
+  ;; One call of p and its value, or "" when none of those tried has a value
+  ;; or fits.
+  (define (example p evaluate)
+    (or (exists (lambda (call)
+                  (let* ((text (written call))
+                         (value (and (< (string-length text) part-limit)
+                                     (evaluate (string-append (found-procedure-code p) "\n" text))))
+                         (line (and value (string-append text " => " value))))
+                    (and line (<= (string-length line) part-limit) line)))
+                (take-at-most (found-procedure-calls p) example-tries))
+        ""))
+
+  (define (description p task evaluate)
+    (string-join
+     (cons (cut (found-procedure-header p) part-limit)
+           (filter values
+                   (map (lambda (label text) (and (not (string=? text "")) (string-append label (cut text part-limit))))
+                        '("" "Written for: " "Example: ")
+                        (list (found-procedure-comment p) (first-sentence task) (example p evaluate)))))
+     "\n"))
+
+  ;; Keeps the procedures of a program that the checker accepted. task is what
+  ;; the program was written for, graded? whether a grader found it right.
+  ;; evaluate takes code and returns its value in text, or #f. Returns the
+  ;; ids of those kept, in program order; one that a note corrects is not.
+  (define (store-program-procedures! g code task graded? evaluate)
+    (let loop ((ps (program-procedures code)) (ids '()))
+      (if (null? ps)
+          (reverse ids)
+          (let* ((p (car ps))
+                 (id (graph-store-add-procedure! g (found-procedure-name p) (found-procedure-code p)
+                                                 (description p task evaluate) graded?)))
+            (loop (cdr ps) (if id (cons id ids) ids))))))
+
+  )

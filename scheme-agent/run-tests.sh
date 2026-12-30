@@ -67,6 +67,7 @@ UNIT_TESTS=(
   "src/tests/test-fts.ss"
   "src/tests/test-graph-store.ss"
   "src/tests/test-louvain.ss"
+  "src/tests/test-procedures.ss"
   "src/tests/test-graph-subgraph.ss"
   "src/tests/test-graph-record.ss"
   "src/tests/test-graph-context.ss"

@@ -7,7 +7,8 @@
 ;;
 ;; A note never changes. A note that corrects an older one names it in
 ;; revises, which adds a revises edge from the new note to the old one;
-;; the context builder and memory_search then leave the old note out.
+;; the context builder and memory_search then leave the old note out. A
+;; stored procedure is corrected the same way.
 ;; A note joins the input of the turn that wrote it, or the results the
 ;; model had just received, by triggered_by edges, read from
 ;; graph-current-received, and the call that wrote it by a
@@ -196,7 +197,7 @@
         "Error: text must not be empty")
        ((and rv (not old)) "Error: revises must be a note id such as 17")
        ((and old (not old-node)) (format "Error: no node ~a to revise" old))
-       ((and old-node (not (string=? (graph-node-kind old-node) "note")))
+       ((and old-node (not (member (graph-node-kind old-node) '("note" "procedure"))))
         (format "Error: [~a ~a] is not a note" old (graph-node-label old-node)))
        (else
         (let* ((body (if source (string-append text "\n\nSource: " source) text))

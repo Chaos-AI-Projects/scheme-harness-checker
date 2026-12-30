@@ -24,6 +24,7 @@ scheme-agent/
     │   ├── graph-describe.ss # Has the model describe long nodes at the end of a turn
     │   ├── graph-subgraph.ss # Splits the graph into groups and has the model summarise them
     │   ├── louvain.ss       # The split itself, on plain edge lists
+    │   ├── procedures.ss    # Splits a program into its procedures and stores them
     │   ├── graph-import.ss  # Reads files the older stores saved into a new graph
     │   ├── http.ss          # HTTP client (libcurl via FFI)
     │   ├── sqlite.ss        # libsqlite3 binding (FFI)
@@ -54,6 +55,7 @@ scheme-agent/
         ├── test-sqlite.ss             # libsqlite3 binding tests
         ├── test-fts.ss                # FTS5 query quoting
         ├── test-louvain.ss            # Splitting a weighted graph into groups
+        ├── test-procedures.ss         # Splitting a program and storing its procedures
         ├── test-graph-*.ss            # One per graph library (fake model server)
         ├── test-main.ss               # main.ss as a child process: memory, import, refusals
         ├── fixtures/                  # Files written by the deleted stores, for the importer
@@ -355,6 +357,11 @@ similar weight goes first.
 - `(graph-store-place! g id)` — moves the newest step to the group it raises modularity most in,
   given its edges; `#f` when it has none
 - `(graph-store-stay! g id)` — puts a step in the group of the step before it
+- `(graph-store-add-procedure! g name code description graded?)` — stores a procedure and returns
+  its id. The same code is stored once, and new code of an old name hides the old. `#f` when a note
+  corrects that very code
+- `(graph-store-procedures g)` — the ids of those neither replaced nor corrected. Only a search for
+  the kind `"procedure"` finds them; they are no steps, and no step is joined to them
 - `(graph-store-summaries g)`, `(graph-store-members g summary-id)`
 - `(graph-store-cover-group! g group min-size)` — makes one group's summary cover its present steps
   and wait to be written; `#f` when nothing changed or the group is too small
@@ -377,6 +384,15 @@ similar weight goes first.
 - `(graph-place! g id)` — with it on, gives a step just recorded its group
 - `(graph-asked g line)` — the questions the model asked since that user line, with their answers
 - `graph-related-floor` — the parameter for how many topic words a match must share; 3
+- `graph-procedures?` — whether a program that ran also leaves its procedures in the graph; `#f`,
+  and no option sets it yet
+
+### `(scheme-agent procedures)`
+- `(program-procedures code)` — the top-level procedures of a program the checker accepted, each
+  with its header, the comment above it and every definition it needs. One that needs a value the
+  program may have changed before the call is left out
+- `(store-program-procedures! g code task graded? evaluate)` — stores them, each described by its
+  header, comment, the first sentence of `task` and one call with its value; returns their ids
 
 ### `(scheme-agent graph-context)`
 - `(graph-context-message g input budget)` — returns the message to send, with the turn's

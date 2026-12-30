@@ -5,7 +5,7 @@
 ;; approved code in a sandboxed environment with timeout protection.
 
 (library (scheme-agent tools scheme-eval)
-  (export scheme-eval-tool make-sandbox-env)
+  (export scheme-eval-tool make-sandbox-env sandbox-evaluate)
   (import (chezscheme)
           (scheme-agent tool-registry)
           (scheme-agent safety)
@@ -80,6 +80,33 @@
            (lambda (remaining-ticks value) value)
            (lambda (new-engine)
              (error 'scheme-eval "execution timed out")))))
+
+  ;; About the most characters of a value that sandbox-evaluate writes.
+  (define value-text-limit 1000)
+
+  (define (->text value) (call-with-string-output-port (lambda (p) (write value p))))
+
+  ;; What is left of room, a count of characters, once value is written;
+  ;; below 0 when it does not fit. It stops there, before the write, because
+  ;; a small value whose parts are shared can be endless to write out.
+  (define (room-after value room)
+    (cond ((< room 0) room)
+          ((pair? value) (room-after (cdr value) (room-after (car value) (- room 1))))
+          ((vector? value) (room-after (vector->list value) (- room 1)))
+          (else (- room (string-length (->text value))))))
+
+  ;; The value of code's last expression as data in text, or #f when it has
+  ;; none, is a procedure, raises, runs out of time or is too long to write.
+  ;; What the code prints is dropped. It is not checked here: code must be
+  ;; part of a program the checker accepted.
+  (define (sandbox-evaluate code)
+    (guard (e (#t #f))
+      (let ((value (parameterize ((current-output-port (open-output-string)))
+                     (eval-with-timeout code (make-sandbox-env) default-tick-budget))))
+        (and (not (eq? value (void)))
+             (not (procedure? value))
+             (>= (room-after value value-text-limit) 0)
+             (->text value)))))
 
   ;; -----------------------------------------------------------------------
   ;; Tool handler

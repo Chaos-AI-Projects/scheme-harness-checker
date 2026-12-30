@@ -3,6 +3,7 @@
 
 (library (scheme-agent util)
   (export read-all-string
+          read-all-data
           string-join
           string-trim-right-newline
           shell-quote
@@ -16,6 +17,13 @@
         (if (eof-object? c)
             (list->string (reverse chars))
             (loop (cons c chars))))))
+
+  ;; The data written in a string, in order.
+  (define (read-all-data text)
+    (let ((port (open-string-input-port text)))
+      (let loop ((acc '()))
+        (let ((d (read port)))
+          (if (eof-object? d) (reverse acc) (loop (cons d acc)))))))
 
   ;; Join a list of strings with a separator.
   (define (string-join strs sep)

@@ -535,6 +535,15 @@
                (contains? (tool-description (find (lambda (t) (string=? (tool-name t) "memory_get")) tools))
                           "For a summary, lists the memories it covers.")))
 
+(display "\nA procedure can be corrected by a note, which hides it\n")
+(let* ((g (make-graph-store ":memory:"))
+       (note (tool-handler (find (lambda (t) (string=? (tool-name t) "memory_note")) (make-graph-tools g))))
+       (p (graph-store-add-procedure! g "f" "(define (f) 1)" "(f)" #f)))
+  (assert-equal "the note is taken" (note (vector (cons "text" "f is wrong") (cons "revises" p)))
+                (format "Noted as [~a], revising [~a]." (+ p 1) p))
+  (assert-equal "and the procedure is gone" (graph-store-procedures g) '())
+  (sqlite-close (graph-store-db g)))
+
 (close-port server-stdin)
 (remove-db path)
 (test-summary)

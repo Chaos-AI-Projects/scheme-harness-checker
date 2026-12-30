@@ -5,7 +5,7 @@
 ;; approved code in a sandboxed environment with timeout protection.
 
 (library (scheme-agent tools scheme-eval)
-  (export scheme-eval-tool make-sandbox-env sandbox-evaluate)
+  (export scheme-eval-tool make-sandbox-env sandbox-evaluate names-to-load)
   (import (chezscheme)
           (scheme-agent tool-registry)
           (scheme-agent safety)
@@ -131,8 +131,22 @@
   ;; needs: those whose name it uses and neither it nor the checker knows. A
   ;; name the program defines, a local variable and a built-in are known.
   (define (missing-procedures violations)
-    (filter (lambda (p) (string-contains violations (string-append "  - " (car p) " (unbound)\n")))
-            (recalled-procedures)))
+    (filter (lambda (p) (unbound? (car p) violations)) (recalled-procedures)))
+
+  (define (unbound? name violations)
+    (string-contains violations (string-append "  - " name " (unbound)\n")))
+
+  ;; Those of names that a program can call only if a stored procedure of the
+  ;; name is loaded. The rest the checker knows, and a call of one runs the
+  ;; built-in. One run of the checker for them all.
+  (define (names-to-load names)
+    (if (null? names)
+        '()
+        (let ((found (validate-scheme-code
+                      (apply string-append (map (lambda (n) (format "~s\n" (string->symbol n))) names)))))
+          (if (eq? (car found) 'violations)
+              (filter (lambda (n) (unbound? n (cdr found))) names)
+              '()))))
 
   ;; What the checker says of the whole program, code with loaded in front.
   ;; Two of them that keep the same data are refused before it: each would

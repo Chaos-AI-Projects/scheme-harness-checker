@@ -139,6 +139,23 @@ summaries over it, and any that wait to be rewritten, until they are written
 again. Writing takes up to two model calls at the end of a turn, each up to
 120 s, and the REPL prints the turn's reply only after them.
 
+`--procedures on` is an experiment, and `--procedures off` is the default. With
+it, a program that `execute_scheme_code` ran without an error leaves its
+top-level procedures in the graph, except those whose data it may have changed.
+Before each user turn, the turn's topic words are searched over their
+descriptions, apart from the search for memories. Up to three
+that match go in the context, after the memories: how to call each, what it was
+written for and how it was tested, but not its code. Their entries take at most
+1,500 characters, or a quarter of `--max-context-chars` if that is less, and the
+memories get the rest. A program may call them by name for as long as that
+context stands. The checker reads the called ones and the program as a whole
+before anything runs. Nothing grades a program here, so each entry says
+`procedure, ran, not proven correct`. A `memory_note` that corrects one hides it.
+One that has the name of a built-in is never offered, because a call of that name
+runs the built-in.
+With `--segment group` the search is for the user's request, and it is made only
+when a new conversation opens.
+
 `--segment group` is an experiment, and `--segment input` is the default. With
 `group`, a line the user types is recorded as a result of the tool `ask_user`,
 and each step points at the results the model had just received instead of the
@@ -386,8 +403,7 @@ similar weight goes first.
 - `(graph-place! g id)` — with it on, gives a step just recorded its group
 - `(graph-asked g line)` — the questions the model asked since that user line, with their answers
 - `graph-related-floor` — the parameter for how many topic words a match must share; 3
-- `graph-procedures?` — whether a program that ran also leaves its procedures in the graph; `#f`,
-  and no option sets it yet
+- `graph-procedures?` — the parameter `--procedures` sets; `#f` until `main.ss` sets it
 
 ### `(scheme-agent procedures)`
 - `(program-procedures code)` — the top-level procedures of a program the checker accepted, each
@@ -397,7 +413,7 @@ similar weight goes first.
   its header, comment, the first sentence of `task` and one call with its value; returns their ids.
   `loaded` is what ran in front of the program: a procedure is stored with what it needs of it
 - `recalled-procedures` — the parameter for the stored procedures a program may call, an alist from
-  name to code; `'()`, and nothing sets it yet. When the checker refuses a program because it does
+  name to code; `'()` until `graph-context.ss` sets it. When the checker refuses a program because it does
   not know such a name, `execute_scheme_code` puts that procedure in front of the program, and the
   checker reads the whole text before it runs. The result, or the refusal, then lists the names
   under `loaded`. A name the program defines, or a built-in, is never loaded
@@ -418,6 +434,9 @@ similar weight goes first.
   context ahead of the input, and the ids of the nodes it recalled
 - `(graph-context-opening g text budget arrived)` — the message that opens a live conversation:
   the context for `text`, then the steps in `arrived` in full
+
+With `graph-procedures?` on, both also put matching procedures in the message and set
+`recalled-procedures` to them. The ids returned leave those out.
 
 ### `(scheme-agent graph-import)`
 - `(graph-import! g memory-path kb-path load-file)` — imports each file given, `#f` skipping
@@ -470,6 +489,8 @@ Safety-gated Scheme code execution tool: `execute_scheme_code`.
 - Validates code via harness-checker (whitelist, type, termination checks)
 - Evaluates approved code in a sandboxed environment with engine-based timeout
 - Returns JSON with `result` and `output` fields, or `error` on violations/runtime errors
+- `(names-to-load names)` — those of the names that the checker does not know, so that a call of one loads
+  the stored procedure and does not run a built-in
 
 ### `(scheme-agent util)`
 String and port utilities.

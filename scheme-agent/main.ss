@@ -25,6 +25,9 @@
 ;;                           goes on with one conversation until the work moves to another
 ;;                           group, and lets the model ask the user a question by the tool
 ;;                           ask_user
+;;   --procedures on|off     Keep the procedures of every program that ran without an error,
+;;                           describe up to three that match the turn's words in its context,
+;;                           and load those that a program calls (default: off)
 ;;
 ;; Import of files that earlier versions of the agent saved. These need
 ;; --graph-memory, and are refused when that graph already holds nodes:
@@ -102,6 +105,7 @@
          (graph-path (cdr (assoc "graph-memory" args)))
          (summaries (cdr (assoc "summaries" args)))
          (segment (cdr (assoc "segment" args)))
+         (procedures (cdr (assoc "procedures" args)))
          (in-memory? (member graph-path '(":memory:" "")))  ; SQLite saves neither
          (system-prompt (if system-prompt-file
                             (call-with-input-file system-prompt-file
@@ -121,6 +125,13 @@
       (newline)
       (exit 1))
     (graph-segment-group? (string=? segment "group"))
+
+    (unless (member procedures '("on" "off"))
+      (display "Error: --procedures must be on or off, got: ")
+      (display procedures)
+      (newline)
+      (exit 1))
+    (graph-procedures? (string=? procedures "on"))
 
     ;; --memory, --kb and --load name old records to import into the graph.
     ;; Only a graph with no nodes takes them. A graph in memory

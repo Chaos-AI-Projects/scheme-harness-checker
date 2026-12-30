@@ -74,7 +74,8 @@
   ;; Whether --segment group is on.
   (define graph-segment-group? (make-parameter #f))
 
-  ;; Whether the procedures of a program that ran are kept.
+  ;; Whether --procedures is on: the procedures of a program that ran are
+  ;; kept, and graph-context.ss puts those that fit a turn in its context.
   (define graph-procedures? (make-parameter #f))
 
   ;; What the next response points at, after a batch of results was recorded

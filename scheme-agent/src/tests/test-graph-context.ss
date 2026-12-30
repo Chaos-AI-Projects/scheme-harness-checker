@@ -12,7 +12,9 @@
         (scheme-agent agent-setup)
         (scheme-agent graph-store)
         (scheme-agent graph-context)
+        (scheme-agent graph-record)
         (scheme-agent graph-subgraph)
+        (scheme-agent procedures)
         (scheme-agent sqlite)
         (scheme-agent llm-client)
         (scheme-agent repl)
@@ -481,5 +483,124 @@
     (map (lambda (id) (graph-node-body (graph-store-get g id))) (select-on g "take the first items" 1000))))
 (assert-equal "the tail passes it over, and the search does" (with-procedure #t) (with-procedure #f))
 (assert-equal "which finds the steps" (with-procedure #t) '("take the first items" "done"))
+
+;; ---------------------------------------------------------------------------
+(display "\nRecalled procedures, with graph-procedures? on\n")
+(define (add-procedure! g name description)
+  (graph-store-add-procedure! g name (format "(define (~a) '~a)" name name) description #t 1000))
+;; The message for text, and the names it leaves in recalled-procedures.
+(define (message-on g text budget)
+  (parameterize ((graph-procedures? #t) (recalled-procedures '(("stale" . "(define (stale) 1)"))))
+    (let-values (((msg ids) (graph-context-message g text budget)))
+      (list msg (map car (recalled-procedures)) ids))))
+(define recalled-names cadr)
+(define procedure-text "shortest accepted word")
+;; n characters more, of n / 2 words. bm25 puts the shorter of two
+;; descriptions with the same match first.
+(define (padded n) (apply string-append procedure-text (map (lambda (i) " z") (iota (div n 2)))))
+
+(let ((g (make-graph-store ":memory:")))
+  (define fact (graph-store-add-node! g "note" "the shortest path is not a word" 1000))
+  (define before (let-values (((msg ids) (graph-context-message g "shortest word" 1000))) msg))
+  (define id (add-procedure! g "best" "(best m)\nWritten for: the shortest word"))
+  (recalled-procedures '(("kept" . "code")))
+  (let-values (((msg ids) (graph-context-message g "shortest word" 1000)))
+    (assert-equal "off, a library changes nothing in the message" msg before)
+    (assert-equal "nor what may be called" (recalled-procedures) '(("kept" . "code"))))
+  (recalled-procedures '())
+  (let ((on (message-on g "shortest word" 1000)))
+    (assert-equal "on, they stand between the memories and the input"
+                  (car on)
+                  (string-append (graph-context-render g (list fact)) graph-context-procedures-header
+                                 (format "[~a procedure, graded correct] (best m)\n  Written for: the shortest word\n" id)
+                                 "\nshortest word"))
+    (assert-equal "a procedure is not among the ids that get a recalled edge" (caddr on) (list fact)))
+  (parameterize ((graph-procedures? #t))
+    (graph-context-message g "shortest word" 6000)
+    (assert-equal "with the code to load" (recalled-procedures) '(("best" . "(define (best) 'best)")))
+    (graph-context-message g "nothing alike" 6000)
+    (assert-equal "a turn that finds none may call none" (recalled-procedures) '()))
+  (recalled-procedures '())
+  (assert-equal "and its message has no header for them" (car (message-on g "zzz" 0)) "zzz"))
+
+(let ((g (make-graph-store ":memory:")))
+  (add-procedure! g "alone" "the shortest word")
+  (assert-equal "without memories the block opens the message"
+                (index-of (car (message-on g "shortest" 1000)) graph-context-procedures-header) 0))
+
+(let ((g (make-graph-store ":memory:")))
+  (for-each (lambda (name extra) (add-procedure! g name (padded extra)))
+            '("p4" "p2" "p1" "p3") '(40 20 10 30))
+  (assert-equal "the three best matches, best first" (recalled-names (message-on g procedure-text 6000)) '("p1" "p2" "p3")))
+
+(let ((g (make-graph-store ":memory:")))
+  (define (search) (recalled-names (message-on g procedure-text 6000)))
+  (define wrong (add-procedure! g "wrong" procedure-text))
+  (graph-store-add-procedure! g "holds" "(define (wrong) 'wrong)\n(define (holds) (wrong))" procedure-text #t 1000)
+  (do ((i 0 (+ i 1))) ((= i 5))
+    (graph-store-add-procedure! g "old" (format "(define (old) ~a)" i) procedure-text #t 1000))
+  (add-procedure! g "good" (padded 100))
+  (assert-equal "replaced ones take no place" (list-sort string<? (search)) '("holds" "old" "wrong"))
+  (let ((note (graph-store-add-node! g "note" "that is wrong" 1000)))
+    (graph-store-add-edge! g note wrong "revises" 1.0 1000))
+  (assert-equal "nor does a corrected one, or one that holds its code" (search) '("old" "good")))
+
+(let ((g (make-graph-store ":memory:")))
+  (define total (begin (for-each (lambda (name n) (add-procedure! g name (padded n))) '("a" "b" "c") '(400 410 420))
+                       (cost g (graph-store-procedures g))))
+  (assert-equal "all three fit" (recalled-names (message-on g procedure-text 6000)) '("a" "b" "c"))
+  (assert-true "in the room there is" (<= total graph-context-procedure-room))
+  (assert-equal "a quarter of a small budget is enough when it holds them"
+                (recalled-names (message-on g procedure-text (* 4 total))) '("a" "b" "c"))
+  (assert-equal "one character less loses the last"
+                (recalled-names (message-on g procedure-text (- (* 4 total) 1))) '("a" "b")))
+(let ((g (make-graph-store ":memory:")))
+  (for-each (lambda (name word n) (add-procedure! g name (string-append word " shortest " (filler n))))
+            '("a" "b" "c" "d") '("alpha" "beta" "gamma" "delta") '(600 600 600 10))
+  (assert-equal "one that does not fit is passed over, however large the budget"
+                (recalled-names (message-on g "shortest alpha beta gamma" 100000)) '("a" "b" "d")))
+
+(define (recalled-of total)              ; from three whose entries have total characters
+  (let ((g (make-graph-store ":memory:")) (around (string-length "[1 procedure, graded correct] \n")))
+    (for-each (lambda (name n) (add-procedure! g name (string-append "shortest " (filler (- n around 9)))))
+              '("a" "b" "c") (list 400 400 (- total 800)))
+    (assert-equal "the entries have the length meant" (cost g (graph-store-procedures g)) total)
+    (recalled-names (message-on g "shortest" 100000))))
+(assert-equal "1,500 characters of entries go in" (recalled-of 1500) '("a" "b" "c"))
+(assert-equal "and not one more" (recalled-of 1501) '("a" "b"))
+
+;; execute_scheme_code loads only names the checker does not know, so a call
+;; of a stored round would run the built-in.
+(let ((g (make-graph-store ":memory:")))
+  (for-each (lambda (name n) (add-procedure! g name (padded n))) '("round" "member" "mine") '(2 4 50))
+  (assert-equal "one named as a built-in is not offered, and takes no place"
+                (recalled-names (message-on g procedure-text 6000)) '("mine"))
+  (assert-equal "nor has it an entry" (index-of (car (message-on g procedure-text 6000)) "[1 procedure") #f))
+(let ((g (make-graph-store ":memory:")))
+  (add-procedure! g "p" "(p x)\nWritten for: the weather")
+  (assert-equal "words that name no topic recall none" (recalled-names (message-on g "Thanks for that! What is the" 6000)) '())
+  (assert-equal "beside one that does they do" (recalled-names (message-on g "What is the weather" 6000)) '("p")))
+
+(let ((g (make-graph-store ":memory:")))
+  (define old (graph-store-add-node! g "note" (string-append procedure-text " " (filler 600)) 1000))
+  (define id (add-procedure! g "p" (padded 100)))
+  (define need (+ (graph-context-entry-length g old) (graph-context-entry-length g id)))
+  (do ((i 0 (+ i 1))) ((= i 3)) (graph-store-add-node! g "reply" (filler 390) 1000))
+  (unlink-follows! g)
+  (assert-equal "what they take comes off what the memories may fill"
+                (map (lambda (budget) (and (index-of (car (message-on g procedure-text budget)) (format "[~a note]" old)) #t))
+                     (list need (- need 1)))
+                '(#t #f)))
+
+(let* ((g (make-graph-store ":memory:")) (id (add-procedure! g "p" procedure-text))
+       (mover (graph-store-add-node! g "tool_result" "404 not found" 1000 "fetch"))
+       (line (graph-store-add-node! g "input" "find the shortest word" 1000)))
+  (define (opening)
+    (let-values (((text ids) (graph-context-opening g "404 not found" 1000 (list line mover)))) text))
+  (define off (opening))
+  (assert-equal "a live conversation opens with those for the request, not for what moved the work"
+                (parameterize ((graph-procedures? #t) (recalled-procedures '()))
+                  (let ((text (opening))) (list text (map car (recalled-procedures)))))
+                (list (string-append graph-context-procedures-header (format "[~a procedure, graded correct] ~a\n\n" id procedure-text) off) '("p"))))
 
 (test-exit)

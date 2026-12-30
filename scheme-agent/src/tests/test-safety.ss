@@ -116,6 +116,36 @@
     (assert-equal "returns violations" (car result) 'violations))
   )
 
+;; What validate-scheme-code says of a program when the checker is only this:
+;; it prints OK and does ending.
+(define (verdict-of-checker ending)
+  (let ((path (format "/tmp/test-safety-checker-~a.ss" (random 1000000000))))
+    (call-with-output-file path
+      (lambda (p)
+        (format p "(import (chezscheme)) (display \"OK: No violations found.\\n\") (flush-output-port) ~s" ending)))
+    (let ((result (validate-scheme-code "(+ 1 2)" (make-safety-config "" path "unused" #f #f))))
+      (delete-file path)
+      result)))
+
+(define (run-checker-exit-tests)
+  (display "\n=== how the checker ended ===\n\n")
+  (assert-equal "accepted when it exits with 0" (verdict-of-checker '(exit 0)) '(ok))
+  ;; A checker that says OK and then fails has not accepted anything.
+  (assert-equal "refused when it exits with 1" (verdict-of-checker '(exit 1)) '(violations . "OK: No violations found.\n"))
+  (assert-equal "refused when it is killed"
+                (car (verdict-of-checker '(system (format "kill -9 ~a" (get-process-id))))) 'violations)
+  ;; Chez's collector reaps children that ended, and then waitpid finds none
+  ;; and writes no status. Reading the exit code from it refused about one
+  ;; accepted program in a hundred. Here reading a long stderr makes the
+  ;; collector run after the end, and the memory a status would be written to
+  ;; is freed with something in it.
+  (for-each foreign-free
+            (map (lambda (i) (let ((b (foreign-alloc 4))) (foreign-set! 'int b 0 -1) b)) (iota 100)))
+  (assert-equal "accepted when the collector reaps it first"
+                (parameterize ((collect-trip-bytes 1000))
+                  (verdict-of-checker '(begin (display (make-string 60000 #\x) (current-error-port)) (exit 0))))
+                '(ok)))
+
 ;; =========================================================================
 ;; Scheme eval tool tests
 ;; =========================================================================
@@ -302,6 +332,7 @@
 ;; =========================================================================
 
 (run-safety-tests)
+(run-checker-exit-tests)
 (run-eval-tool-tests)
 (run-recalled-tests)
 

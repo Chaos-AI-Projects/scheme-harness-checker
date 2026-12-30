@@ -12,18 +12,8 @@
   (import (chezscheme)
           (scheme-agent util))
 
-  ;; Load libc for waitpid (same pattern as http.ss).
   (define load-libc (load-shared-object "libc.so.6"))
-  (define c-waitpid (foreign-procedure "waitpid" (int uptr int) int))
-
   (define c-getpid (foreign-procedure "getpid" () int))
-
-  (define (process-wait pid)
-    (let ((status-buf (foreign-alloc 4)))
-      (c-waitpid pid status-buf 0)
-      (let ((raw-status (foreign-ref 'int status-buf 0)))
-        (foreign-free status-buf)
-        (bitwise-arithmetic-shift-right (bitwise-and raw-status #xFF00) 8))))
 
   ;; Monotonic counter for unique temp file names.
   (define eval-counter 0)
@@ -61,8 +51,12 @@
        (string-append root "/data/type-signatures.scm")
        20)))  ;; termination depth limit for LLM-generated code
 
-  ;; What the checker prints when it accepts a program.
-  (define checker-ok "OK: No violations found.\n")
+  ;; What the command prints when the checker accepts a program: the checker's
+  ;; own words, and after them the shell's, only when it exited with 0. The
+  ;; shell has to say so, because Chez's collector may have reaped the child
+  ;; before waitpid could ask for its exit code.
+  (define clean-exit "exited cleanly")
+  (define checker-ok (string-append "OK: No violations found.\n" clean-exit "\n"))
 
   ;; Generate a unique temp file path.
   (define (make-temp-path)
@@ -102,7 +96,8 @@
                           " " (shell-quote (safety-config-whitelist-path config))
                           (if sigs
                               (string-append " " (shell-quote sigs))
-                              ""))))
+                              "")
+                          " && echo " (shell-quote clean-exit))))
                (let-values (((to-stdin from-stdout from-stderr pid)
                              (open-process-ports cmd
                                                  (buffer-mode block)
@@ -112,13 +107,10 @@
                         (stderr-output (read-all-string from-stderr)))
                    (close-port from-stdout)
                    (close-port from-stderr)
-                   (let ((exit-code (process-wait pid)))
-                     ;; A checker killed by a signal reads as exit code 0, so
-                     ;; the code alone is not enough.
-                     (if (and (zero? exit-code) (string=? stdout-output checker-ok))
-                         '(ok)
-                         (cons 'violations
-                               (string-append stdout-output stderr-output))))))))
+                   (if (string=? stdout-output checker-ok)
+                       '(ok)
+                       (cons 'violations
+                             (string-append stdout-output stderr-output)))))))
            (lambda ()
              ;; Cleanup: always delete temp file
              (when (file-exists? temp-path)

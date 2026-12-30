@@ -87,16 +87,32 @@
   ;; About the most characters of a value that sandbox-evaluate writes.
   (define value-text-limit 1000)
 
+  ;; The same for a result that execute_scheme_code shows.
+  (define result-text-limit 100000)
+
   (define (->text value) (call-with-string-output-port (lambda (p) (write value p))))
 
   ;; What is left of room, a count of characters, once value is written;
   ;; below 0 when it does not fit. It stops there, before the write, because
   ;; a small value whose parts are shared can be endless to write out.
   (define (room-after value room)
-    (cond ((< room 0) room)
+    (cond ((< room (least-length value)) -1)
           ((pair? value) (room-after (cdr value) (room-after (car value) (- room 1))))
           ((vector? value) (room-after (vector->list value) (- room 1)))
           (else (- room (string-length (->text value))))))
+
+  ;; No more than the characters it takes to write value, found without
+  ;; writing it: a huge number takes minutes to write. A digit holds under
+  ;; 4 bits.
+  (define (least-length value)
+    (cond ((string? value) (string-length value))
+          ((symbol? value) (string-length (symbol->string value)))
+          ((vector? value) (vector-length value))
+          ((and (number? value) (exact? value))
+           (let ((parts (list (real-part value) (imag-part value))))
+             (quotient (apply max (map bitwise-length (append (map numerator parts) (map denominator parts))))
+                       4)))
+          (else 0)))
 
   ;; The value of code's last expression as data in text, or #f when it has
   ;; none, is a procedure, raises, runs out of time or is too long to write.
@@ -198,6 +214,9 @@
             (let* ((output-port (open-output-string))
                    (result (parameterize ((current-output-port output-port))
                              (eval-with-timeout (with-procedures loaded code) (make-sandbox-env) default-tick-budget))))
+              (when (< (room-after result result-text-limit) 0)
+                (error 'execute_scheme_code
+                       (format "the result is too long to show, over about ~a characters" result-text-limit)))
               (reply (cons "result" (call-with-string-output-port (lambda (p) (display result p))))
                      (cons "output" (get-output-string output-port))))))))
 

@@ -328,6 +328,59 @@
                 "(0 2 #f #f)"))
 
 ;; =========================================================================
+;; Results too long to show
+;; =========================================================================
+
+;; Each step doubles what it takes to write the value, in one new pair.
+(define dag "(define (dag n) (if (<= n 0) '() (let ((x (dag (- n 1)))) (cons x x)))) ")
+
+(define (run-long-result-tests)
+  (define too-long "Runtime error: the result is too long to show, over about 100000 characters")
+  (define (run code)
+    (call-with-port (open-string-input-port
+                     ((tool-handler (scheme-eval-tool)) (vector (cons "code" code))))
+      json-read))
+  (define (result code) (json-ref (run code) "result" #f))
+  (define (failure code) (json-ref (run code) "error" #f))
+  ;; The megabytes that running code in the tool takes.
+  (define (megabytes code)
+    (let ((before (sstats-bytes (statistics))))
+      (run code)
+      (quotient (- (sstats-bytes (statistics)) before) 1000000)))
+  ;; Writing 2 to this power out takes 2100 MB.
+  (define huge "(expt 2 3000000)")
+
+  (display "\n=== results too long to show ===\n\n")
+
+  (display "Test 24: a small value that is long to write\n")
+  (let ((r (run (string-append dag "(dag 20)"))))
+    (assert-equal "is an error" (json-ref r "error" #f) too-long)
+    (assert-equal "beside the program" (json-ref r "code" #f) (string-append dag "(dag 20)"))
+    (assert-equal "with no result" (json-ref r "result" #f) #f))
+  (assert-equal "one that fits is shown" (result (string-append dag "(dag 2)")) "((()) ())")
+  (assert-equal "printed by the program it runs out of time"
+                (failure (string-append dag "(display (dag 60)) 1")) "Runtime error: execution timed out")
+
+  (display "\nTest 25: the longest result shown\n")
+  (let ((quoted (lambda (n) (string-append "'" (make-string n #\a)))))
+    (assert-equal "is 100000 characters" (string-length (or (result (quoted 100000)) "")) 100000)
+    (assert-equal "and no more" (failure (quoted 100001)) too-long))
+
+  (display "\nTest 26: a huge exact number is not written to find its length\n")
+  (for-each
+   (lambda (code)
+     (assert-equal (string-append code " is an error") (failure code) too-long)
+     (assert-true "found without the write" (< (megabytes code) 1000)))
+   (list huge
+         (string-append "(- " huge ")")
+         (string-append "(/ 1 " huge ")")
+         (string-append "(/ " huge " 3)")
+         (string-append "(sqrt (- " "(expt 2 6000000)" "))")
+         (string-append "(+ (sqrt -1) " huge ")")
+         (string-append "(list 1 " huge ")")))
+  (assert-equal "one that fits is shown" (string-length (or (result "(expt 2 300000)") "")) 90309))
+
+;; =========================================================================
 ;; Run all tests
 ;; =========================================================================
 
@@ -335,6 +388,7 @@
 (run-checker-exit-tests)
 (run-eval-tool-tests)
 (run-recalled-tests)
+(run-long-result-tests)
 
 (newline)
 (display "=== Results: ")

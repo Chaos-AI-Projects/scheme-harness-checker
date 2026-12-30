@@ -489,6 +489,7 @@ Safety-gated Scheme code execution tool: `execute_scheme_code`.
 - Validates code via harness-checker (whitelist, type, termination checks)
 - Evaluates approved code in a sandboxed environment with engine-based timeout
 - Returns JSON with `result` and `output` fields, or `error` on violations/runtime errors
+- A result over about 100000 characters is an `error` too, found before it is written out
 - `(names-to-load names)` — those of the names that the checker does not know, so that a call of one loads
   the stored procedure and does not run a built-in
 

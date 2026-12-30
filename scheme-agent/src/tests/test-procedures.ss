@@ -139,6 +139,7 @@
 (assert-equal "the text of a value may take 1,000 characters"
               (string-length (sandbox-evaluate "(make-string 998 #\\a)")) 1000)
 (assert-equal "and no more" (sandbox-evaluate "(make-string 999 #\\a)") #f)
+(assert-equal "or a name of 1000" (string-length (or (sandbox-evaluate (string-append "'" (make-string 1000 #\a))) "")) 1000)
 (assert-equal "one with parts that fits is written" (sandbox-evaluate "(vector 1 '(\"a\" . b))") "#(1 (\"a\" . b))")
 ;; A pair counts as one character, a vector as one and its elements' pairs.
 (for-each

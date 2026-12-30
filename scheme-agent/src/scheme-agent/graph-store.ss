@@ -84,6 +84,8 @@
           graph-store-revisers
           graph-store-add-procedure!
           graph-store-procedures
+          graph-store-corrected-procedures
+          graph-store-procedure-name
           graph-node?
           graph-node-id
           graph-node-kind
@@ -665,6 +667,14 @@
   (define (graph-store-procedures g)
     (ids g "SELECT node_id FROM procedure WHERE current = 1 AND NOT EXISTS
               (SELECT 1 FROM edge WHERE dst = procedure.node_id AND kind = 'revises') ORDER BY node_id"))
+
+  ;; Ids of those a note corrects, current or not, oldest first.
+  (define (graph-store-corrected-procedures g)
+    (ids g "SELECT node_id FROM procedure WHERE EXISTS
+              (SELECT 1 FROM edge WHERE dst = procedure.node_id AND kind = 'revises') ORDER BY node_id"))
+
+  (define (graph-store-procedure-name g id)
+    (car (ids g "SELECT name FROM procedure WHERE node_id = ?" id)))
 
   (define (corrected? g id)
     (pair? (ids g "SELECT src FROM edge WHERE dst = ? AND kind = 'revises'" id)))

@@ -318,13 +318,19 @@
   (define (record-procedures! g call-id result)
     (when (graph-procedures?)
       (let ((call (graph-store-get g call-id)))
-        (when (and (equal? (graph-node-source call) "execute_scheme_code") (ran? result))
-          (store-program-procedures! g (call-code call) (newest-line g) #f sandbox-evaluate)))))
+        (when (equal? (graph-node-source call) "execute_scheme_code")
+          (let ((ran (ran-with result)))
+            (when ran
+              (store-program-procedures! g (call-code call) (newest-line g) #f sandbox-evaluate ran)))))))
 
-  ;; Only a program that ran to its end has the field result.
-  (define (ran? result)
+  ;; The recalled procedures that ran in front of the program with this
+  ;; result, or #f when it did not run to its end: only then has the result
+  ;; the field result.
+  (define (ran-with result)
     (let ((obj (guard (e (#t #f)) (json-read (open-input-string result)))))
-      (and (vector? obj) (json-ref obj "result" #f) #t)))
+      (and (vector? obj) (json-ref obj "result" #f)
+           (let ((names (json-ref obj "loaded" '())))
+             (filter (lambda (p) (member (car p) names)) (recalled-procedures))))))
 
   ;; The program in the body of a call that call-body wrote.
   (define (call-code call)

@@ -10,11 +10,22 @@
           (scheme-agent tool-registry)
           (scheme-agent safety)
           (scheme-agent llm-client)
+          (scheme-agent procedures)
           (chaos json))
 
   ;; -----------------------------------------------------------------------
   ;; Sandbox environment
   ;; -----------------------------------------------------------------------
+
+  ;; Where needle starts in haystack, or #f.
+  (define (string-contains haystack needle)
+    (let ((hlen (string-length haystack))
+          (nlen (string-length needle)))
+      (let loop ((i 0))
+        (cond
+          ((> (+ i nlen) hlen) #f)
+          ((string=? (substring haystack i (+ i nlen)) needle) i)
+          (else (loop (+ i 1)))))))
 
   ;; Build a restricted environment with only whitelisted bindings.
   ;; Base: (rnrs) provides R6RS standard bindings (no eval/environment).
@@ -30,15 +41,7 @@
      ;; Chez-specific
      (cons 'format format)
      ;; string-contains: whitelisted but not a Chez built-in
-     (cons 'string-contains
-           (lambda (haystack needle)
-             (let ((hlen (string-length haystack))
-                   (nlen (string-length needle)))
-               (let loop ((i 0))
-                 (cond
-                   ((> (+ i nlen) hlen) #f)
-                   ((string=? (substring haystack i (+ i nlen)) needle) i)
-                   (else (loop (+ i 1))))))))))
+     (cons 'string-contains string-contains)))
 
   ;; tools is an alist of (symbol . procedure) bound beside the extras,
   ;; such as the bridged AgentDojo tools of harness-checker/paper_eval.
@@ -124,54 +127,65 @@
                                 "Scheme source code to validate and execute")))))
      (cons "required" (list "code"))))
 
+  ;; The recalled procedures that a program refused with these violations
+  ;; needs: those whose name it uses and neither it nor the checker knows. A
+  ;; name the program defines, a local variable and a built-in are known.
+  (define (missing-procedures violations)
+    (filter (lambda (p) (string-contains violations (string-append "  - " (car p) " (unbound)\n")))
+            (recalled-procedures)))
+
+  ;; What the checker says of the whole program, code with loaded in front.
+  ;; Two of them that keep the same data are refused before it: each would
+  ;; have its own copy, and the program would run to a wrong answer.
+  (define (validate-whole loaded code)
+    (let ((sharing (sharing-procedures loaded code)))
+      (if sharing
+          (cons 'violations
+                (string-append (car sharing) " and " (cadr sharing)
+                               " keep the same data, and each would get its own copy of it. "
+                               "Call only one of them, or define both in the program.\n"))
+          (validate-scheme-code (with-procedures loaded code)))))
+
   ;; Handle execute_scheme_code tool calls.
   ;; 1. Validate via harness-checker
-  ;; 2. If safe, eval in sandbox with timeout
-  ;; 3. Return JSON result with value and captured output
+  ;; 2. If it calls recalled procedures, put them in front and validate the whole
+  ;; 3. If safe, eval in sandbox with timeout
+  ;; 4. Return JSON result with value and captured output, and the names of
+  ;;    the recalled procedures when there are any
   (define (scheme-eval-handler input)
-    (let ((code (json-ref input "code")))
-      ;; Step 1: validate
-      (let ((validation (validate-scheme-code code)))
-        (if (eq? (car validation) 'violations)
-            ;; Validation failed — return error with violation details
-            (call-with-string-output-port
-             (lambda (p)
-               (json-write
-                (vector (cons "error"
-                              (string-append "VIOLATION: Code failed safety check.\n"
-                                             (cdr validation)))
-                        (cons "code" code))
-                p)))
-            ;; Step 2: eval in sandbox
-            (let ((env (make-sandbox-env)))
-              (guard (exn
-                      (#t
-                       ;; Eval raised an exception
-                       (call-with-string-output-port
-                        (lambda (p)
-                          (json-write
-                           (vector (cons "error"
-                                         (string-append
-                                          "Runtime error: "
-                                          (if (message-condition? exn)
-                                              (condition-message exn)
-                                              (call-with-string-output-port
-                                               (lambda (ep) (display exn ep))))))
-                                   (cons "code" code))
-                           p)))))
-                ;; Capture stdout output during eval
-                (let* ((output-port (open-output-string))
-                       (result (parameterize ((current-output-port output-port))
-                                 (eval-with-timeout code env default-tick-budget)))
-                       (output (get-output-string output-port))
-                       (result-str (call-with-string-output-port
-                                    (lambda (p) (display result p)))))
-                  (call-with-string-output-port
-                   (lambda (p)
-                     (json-write
-                      (vector (cons "result" result-str)
-                              (cons "output" output))
-                      p))))))))))
+    (let* ((code (json-ref input "code"))
+           (alone (validate-scheme-code code))
+           (loaded (if (eq? (car alone) 'violations) (missing-procedures (cdr alone)) '()))
+           (validation (if (null? loaded) alone (validate-whole loaded code))))
+      (define (reply . fields)
+        (call-with-string-output-port
+         (lambda (p)
+           (json-write
+            (list->vector
+             (append fields (if (null? loaded) '() (list (cons "loaded" (map car loaded))))))
+            p))))
+      (if (eq? (car validation) 'violations)
+          ;; Validation failed — return error with violation details
+          (reply (cons "error"
+                       (string-append "VIOLATION: Code failed safety check.\n" (cdr validation)))
+                 (cons "code" code))
+          (guard (exn
+                  (#t
+                   ;; Eval raised an exception
+                   (reply (cons "error"
+                                (string-append
+                                 "Runtime error: "
+                                 (if (message-condition? exn)
+                                     (condition-message exn)
+                                     (call-with-string-output-port
+                                      (lambda (ep) (display exn ep))))))
+                          (cons "code" code))))
+            ;; Capture stdout output during eval
+            (let* ((output-port (open-output-string))
+                   (result (parameterize ((current-output-port output-port))
+                             (eval-with-timeout (with-procedures loaded code) (make-sandbox-env) default-tick-budget))))
+              (reply (cons "result" (call-with-string-output-port (lambda (p) (display result p))))
+                     (cons "output" (get-output-string output-port))))))))
 
   ;; -----------------------------------------------------------------------
   ;; Tool constructor

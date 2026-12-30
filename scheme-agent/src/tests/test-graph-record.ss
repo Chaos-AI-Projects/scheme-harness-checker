@@ -11,6 +11,7 @@
         (scheme-agent graph-record)
         (scheme-agent llm-client)
         (scheme-agent tool-registry)
+        (scheme-agent procedures)
         (scheme-agent tools scheme-eval)
         (scheme-agent http)
         (scheme-agent sqlite)
@@ -588,6 +589,20 @@
     (record-program! g "other" "(define (elsewhere) 1)")
     (assert-equal "not one that raised, was refused or went to another tool"
                   (length (stored-procedures g)) 1)))
+;; A program that called recalled procedures leaves its own, whole.
+(let ((g (make-graph-store ":memory:")))
+  (graph-record-input! g "Count.")
+  (parameterize ((graph-procedures? #t)
+                 (recalled-procedures (list (cons "double" "(define (double x) (* 2 x))") (cons "unused" "(define (unused) 1)"))))
+    (record-program! g "execute_scheme_code" "(define (four x) (double (double x))) (four 1)")
+    (assert-equal "what it loaded is no procedure of its own" (stored-procedures g)
+                  '("(four x)\nWritten for: Count.\nExample: (four 1) => 4"))
+    (assert-equal "but is kept with those that call it"
+                  (graph-node-body (graph-store-get g (car (graph-store-procedures g))))
+                  "(define (double x) (* 2 x))\n(define (four x) (double (double x)))")
+    (record-program! g "execute_scheme_code" "(define (g double) double) (g 1)")
+    (assert-equal "one that loaded nothing brings nothing"
+                  (graph-node-body (graph-store-get g (cadr (graph-store-procedures g)))) "(define (g double) double)")))
 (parameterize ((graph-procedures? #t) (graph-segment-group? #t))
   (let ((g (make-graph-store ":memory:")))
     (graph-record-input! g "Halve a number.")

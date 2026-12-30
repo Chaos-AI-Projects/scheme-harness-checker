@@ -1,6 +1,7 @@
 ;; procedures.ss
 ;; Splits a Scheme program into its top-level procedures and keeps each in
-;; the graph memory, so that a later program can load it.
+;; the graph memory, and puts stored ones in front of a program that calls
+;; them.
 ;;
 ;; A program here is one the checker accepted. In such a program only
 ;; (define name value) and (define (name . args) body ...) at the top level
@@ -14,6 +15,14 @@
 ;; A procedure is left out when the program may have changed a value it needs
 ;; before it was called: loaded alone, it would find that value as first
 ;; defined. One that is nested in another is no top-level procedure.
+;;
+;; In front of a program, whatever a stored procedure brings along is renamed
+;; to procedure:name. The program, or another stored procedure, may have a
+;; different helper of the same name, or mean the built-in of that name.
+;; A constant that two of them bring is there once, so it is one object to
+;; both. Data that changes, or that is made with another definition, is there
+;; once for each, and two that were written to share some must not be loaded
+;; together: sharing-procedures finds them.
 
 (library (scheme-agent procedures)
   (export program-procedures
@@ -23,6 +32,10 @@
           found-procedure-code
           found-procedure-calls
           store-program-procedures!
+          with-procedures
+          sharing-procedures
+          procedures-to-load
+          recalled-procedures
           procedure-description-limit)
   (import (chezscheme)
           (scheme-agent fts)
@@ -169,6 +182,9 @@
             (form-datum f))
       names))
 
+  ;; The built-ins that change data, set! among them.
+  (define changers '(set! vector-set! vector-fill!))
+
   (define (holds-vector? d)
     (or (vector? d) (and (pair? d) (or (holds-vector? (car d)) (holds-vector? (cdr d))))))
 
@@ -193,7 +209,7 @@
                    (let* ((reached (closure f forms))
                           (run (closure f (remq form forms)))
                           (set (apply append (map names-set run)))
-                          (changes? (uses? run '(set! vector-set! vector-fill!))))
+                          (changes? (uses? run changers)))
                      (exists (lambda (n)
                                (or (memq (form-name n) set)
                                    (and changes? (memq n reached) (changeable? n forms))))
@@ -287,15 +303,127 @@
 
   ;; Keeps the procedures of a program that the checker accepted. task is what
   ;; the program was written for, graded? whether a grader found it right.
-  ;; evaluate takes code and returns its value in text, or #f. Returns the
-  ;; ids of those kept, in program order; one that a note corrects is not.
-  (define (store-program-procedures! g code task graded? evaluate)
-    (let loop ((ps (program-procedures code)) (ids '()))
-      (if (null? ps)
-          (reverse ids)
-          (let* ((p (car ps))
-                 (id (graph-store-add-procedure! g (found-procedure-name p) (found-procedure-code p)
-                                                 (description p task evaluate) graded?)))
-            (loop (cdr ps) (if id (cons id ids) ids))))))
+  ;; evaluate takes code and returns its value in text, or #f. loaded are the
+  ;; stored procedures that ran in front of the program, as with-procedures
+  ;; takes them: those kept hold what they need of them, and they are not kept
+  ;; again. Returns the ids of those kept, in program order; one that a note
+  ;; corrects is not.
+  (define store-program-procedures!
+    (case-lambda
+      ((g code task graded? evaluate)
+       (store-program-procedures! g code task graded? evaluate '()))
+      ((g code task graded? evaluate loaded)
+       (let* ((own (map defined-name (read-all-data code)))
+              (own? (lambda (p) (memq (string->symbol (found-procedure-name p)) own))))
+         (let loop ((ps (filter own? (program-procedures (with-procedures loaded code)))) (ids '()))
+           (if (null? ps)
+               (reverse ids)
+               (let* ((p (car ps))
+                      (id (graph-store-add-procedure! g (found-procedure-name p) (found-procedure-code p)
+                                                      (description p task evaluate) graded?)))
+                 (loop (cdr ps) (if id (cons id ids) ids)))))))))
+
+  ;; -------------------------------------------------------------------------
+  ;; Loading them
+  ;; -------------------------------------------------------------------------
+
+  ;; The stored procedures a program may call, as an alist from name to code.
+  (define recalled-procedures (make-parameter '()))
+
+  ;; The text of a program with the stored procedures loaded, an alist from
+  ;; name to code, in front of it. The checker must read this whole text: a
+  ;; procedure it accepted alone can be part of an endless loop.
+  ;; Each definition is on a line of its own. All that a procedure brings but
+  ;; itself is renamed. A constant that one before it brought is not repeated.
+  ;; constants is an alist from such a datum to its new name.
+  (define (with-procedures loaded code)
+    (let load ((todo loaded) (constants '()) (lines '()))
+      (if (null? todo)
+          (string-append (apply string-append (reverse lines)) code)
+          (let* ((name (caar todo))
+                 (forms (program-forms (cdar todo)))
+                 (there (lambda (f) (and (constant? f forms) (assoc (as-first-named f) constants))))
+                 (names (map (lambda (f)
+                               (cons (form-name f)
+                                     (cond ((there f) => cdr)
+                                           ((eq? (form-name f) (string->symbol name)) (form-name f))
+                                           (else (string->symbol (format "~a:~a" name (form-name f)))))))
+                             forms))
+                 (new-name (lambda (s) (cond ((assq s names) => cdr) (else s))))
+                 (own (remp there forms)))
+            (load (cdr todo)
+                  (append (map (lambda (f) (cons (as-first-named f) (new-name (form-name f))))
+                               (filter (lambda (f) (constant? f forms)) own))
+                          constants)
+                  (append (reverse (map (lambda (f) (string-append (written (rename-symbols new-name (form-datum f))) "\n")) own))
+                          lines))))))
+
+  (define (data-form? f) (and (form-name f) (not (procedure-form? f))))
+
+  ;; Whether f is data made with no other definition in forms. Two such of the
+  ;; same text have the same value.
+  (define (constant? f forms) (and (data-form? f) (equal? (closure f forms) (list f))))
+
+  ;; The names of the first two of loaded that bring the same data, which
+  ;; with-procedures cannot make one object to both, or #f: data that the
+  ;; program or any of loaded may change, that is no constant, or that one of
+  ;; them has twice. Whether they were written to share it is not known: two
+  ;; counters can look the same.
+  (define (sharing-procedures loaded code)
+    (let* ((parts (map (lambda (l) (program-forms (cdr l))) loaded))
+           (changes? (uses? (apply append (program-forms code) parts) changers)))
+      (define (same v forms)
+        (filter (lambda (w) (equal? (as-first-named v) (as-first-named w))) forms))
+      (define (same-data? a b)
+        (exists (lambda (v)
+                  (and (data-form? v)
+                       (pair? (same v b))
+                       (or (memq (form-name v) (apply append (map names-set a)))
+                           (and changes? (changeable? v a))
+                           (not (constant? v a))
+                           (pair? (cdr (same v a))))))
+                a))
+      (let loop ((names (map car loaded)) (parts parts))
+        (and (pair? names)
+             (let ((other (find (lambda (o) (or (same-data? (car parts) (cdr o)) (same-data? (cdr o) (car parts))))
+                                (map cons (cdr names) (cdr parts)))))
+               (if other (list (car names) (car other)) (loop (cdr names) (cdr parts))))))))
+
+  (define (as-first-named form) (rename-symbols first-name (form-datum form)))
+
+  ;; d with new-name applied to every symbol that is no data. A local
+  ;; variable of a helper's name is renamed wherever it stands, which changes
+  ;; nothing.
+  (define (rename-symbols new-name d)
+    (let walk ((d d))
+      (cond ((symbol? d) (new-name d))
+            ((not (pair? d)) d)
+            ((eq? (car d) 'quote) d)
+            ;; Each clause of a case starts with data.
+            ((eq? (car d) 'case)
+             (cons* 'case (walk (cadr d))
+                    (map (lambda (clause) (cons (car clause) (walk (cdr clause)))) (cddr d))))
+            (else (cons (walk (car d)) (walk (cdr d)))))))
+
+  ;; What with-procedures takes for the stored procedures ids. One that a note
+  ;; corrects is left out, and so is one that holds all the code of such a
+  ;; one: it was stored with it, and is as wrong.
+  (define (procedures-to-load g ids)
+    (define (code-of id) (graph-node-body (graph-store-get g id)))
+    (define (definitions id) (map as-first-named (program-forms (code-of id))))
+    (let ((corrected (map definitions (graph-store-corrected-procedures g))))
+      (define (wrong? id)
+        (let ((mine (definitions id)))
+          (exists (lambda (c) (for-all (lambda (d) (member d mine)) c)) corrected)))
+      (map (lambda (id) (cons (graph-store-procedure-name g id) (code-of id)))
+           (remp wrong? ids))))
+
+  ;; What a symbol was called before with-procedures renamed it, any number of
+  ;; times.
+  (define (first-name s)
+    (let loop ((cs (reverse (string->list (symbol->string s)))) (acc '()))
+      (if (or (null? cs) (and (char=? (car cs) #\:) (pair? acc)))
+          (string->symbol (list->string acc))
+          (loop (cdr cs) (cons (car cs) acc)))))
 
   )

@@ -24,7 +24,7 @@ scheme-agent/
     │   ├── graph-describe.ss # Has the model describe long nodes at the end of a turn
     │   ├── graph-subgraph.ss # Splits the graph into groups and has the model summarise them
     │   ├── louvain.ss       # The split itself, on plain edge lists
-    │   ├── procedures.ss    # Splits a program into its procedures and stores them
+    │   ├── procedures.ss    # Splits a program into its procedures, stores them, loads stored ones
     │   ├── graph-import.ss  # Reads files the older stores saved into a new graph
     │   ├── http.ss          # HTTP client (libcurl via FFI)
     │   ├── sqlite.ss        # libsqlite3 binding (FFI)
@@ -55,7 +55,7 @@ scheme-agent/
         ├── test-sqlite.ss             # libsqlite3 binding tests
         ├── test-fts.ss                # FTS5 query quoting
         ├── test-louvain.ss            # Splitting a weighted graph into groups
-        ├── test-procedures.ss         # Splitting a program and storing its procedures
+        ├── test-procedures.ss         # Splitting a program, storing its procedures and loading them
         ├── test-graph-*.ss            # One per graph library (fake model server)
         ├── test-main.ss               # main.ss as a child process: memory, import, refusals
         ├── fixtures/                  # Files written by the deleted stores, for the importer
@@ -362,6 +362,8 @@ similar weight goes first.
   corrects that very code
 - `(graph-store-procedures g)` — the ids of those neither replaced nor corrected. Only a search for
   the kind `"procedure"` finds them; they are no steps, and no step is joined to them
+- `(graph-store-corrected-procedures g)` — the ids of those a note corrects, replaced or not
+- `(graph-store-procedure-name g id)`
 - `(graph-store-summaries g)`, `(graph-store-members g summary-id)`
 - `(graph-store-cover-group! g group min-size)` — makes one group's summary cover its present steps
   and wait to be written; `#f` when nothing changed or the group is too small
@@ -391,8 +393,25 @@ similar weight goes first.
 - `(program-procedures code)` — the top-level procedures of a program the checker accepted, each
   with its header, the comment above it and every definition it needs. One that needs a value the
   program may have changed before the call is left out
-- `(store-program-procedures! g code task graded? evaluate)` — stores them, each described by its
-  header, comment, the first sentence of `task` and one call with its value; returns their ids
+- `(store-program-procedures! g code task graded? evaluate [loaded])` — stores them, each described by
+  its header, comment, the first sentence of `task` and one call with its value; returns their ids.
+  `loaded` is what ran in front of the program: a procedure is stored with what it needs of it
+- `recalled-procedures` — the parameter for the stored procedures a program may call, an alist from
+  name to code; `'()`, and nothing sets it yet. When the checker refuses a program because it does
+  not know such a name, `execute_scheme_code` puts that procedure in front of the program, and the
+  checker reads the whole text before it runs. The result, or the refusal, then lists the names
+  under `loaded`. A name the program defines, or a built-in, is never loaded
+- `(with-procedures loaded code)` — that whole text. The helpers of a stored procedure `f` are renamed
+  to `f:helper` in it, so a helper meets neither another definition of its name nor the built-in.
+  A constant that two of them bring is there once. Every other helper is there once for each, and
+  all count towards the checker's limit of 20 definitions
+- `(sharing-procedures loaded code)` — the names of two of them that bring the same data, each its
+  own copy, or `#f`. That is data the program or any of `loaded` may change, and data made with
+  another definition. Such copies could give a wrong answer, so `execute_scheme_code` refuses a
+  program that calls both. Data the program defines itself is not compared: a stored procedure
+  never shares it
+- `(procedures-to-load g ids)` — these stored procedures as such an alist, without those a note
+  corrects and those that hold the code of one a note corrects
 
 ### `(scheme-agent graph-context)`
 - `(graph-context-message g input budget)` — returns the message to send, with the turn's

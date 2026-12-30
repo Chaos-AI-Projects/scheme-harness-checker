@@ -201,4 +201,127 @@
   (graph-store-add-edge! g (graph-store-add-node! g "note" "g is wrong") 4 "revises" 1.0)
   (assert-equal "a corrected one is not stored again" (store! "(define (f) 2) (define (g) (f))" #t) '(3)))
 
+(display "\nTest 7: stored procedures in front of a program\n")
+(define h-and-f "(define (h x) (* 2 x))\n(define (f x) (h x))")
+(define (whole loaded code) (with-procedures loaded code))
+(define (value-of loaded code) (sandbox-evaluate (whole loaded code)))
+(assert-equal "none leave the program as it is" (whole '() "(f 1) ; so") "(f 1) ; so")
+(assert-equal "each comes first, on a line per definition, its helpers under its own name"
+              (whole (list (cons "f" h-and-f)) "; Mine.\n(f 1)")
+              "(define (f:h x) (* 2 x))\n(define (f x) (f:h x))\n; Mine.\n(f 1)")
+(assert-equal "the program's own helper of that name is another"
+              (value-of (list (cons "f" h-and-f)) "(define (h x) 7) (list (f 3) (h 3))") "(6 7)")
+(assert-equal "so are the helpers of two stored ones"
+              (value-of (list (cons "f" h-and-f) (cons "g" "(define (h x) 1)\n(define (g x) (h x))")) "(list (f 3) (g 3))") "(6 1)")
+(assert-equal "one that brings an older copy of another keeps it to itself"
+              (value-of (list (cons "f" "(define (f x) 'new)") (cons "g" "(define (f x) 'old)\n(define (g x) (f x))")) "(list (f 1) (g 1))")
+              "(new old)")
+(assert-equal "a helper that hides a built-in hides it from nobody else"
+              (value-of (list (cons "f" "(define (reverse x) 5)\n(define (f x) (reverse x))")) "(cons (f '(1 2)) (reverse '(1 2)))")
+              "(5 2 1)")
+(assert-equal "a constant and a lambda are renamed too"
+              (whole (list (cons "f" "(define k 1)\n(define h (lambda (x) k))\n(define f (lambda (x . k) (h x)))")) "(f 1)")
+              "(define f:k 1)\n(define f:h (lambda (x) f:k))\n(define f (lambda (x . f:k) (f:h x)))\n(f 1)")
+(assert-equal "data that spells a helper's name stays"
+              (value-of (list (cons "f" "(define (h) 1)\n(define (f x) (list 'h '(h) \"h\" (case x ((h) (h)) (else 2))))")) "(f 'h)")
+              "(h (h) \"h\" 1)")
+
+(display "\nTest 7b: two stored procedures that keep the same data\n")
+;; The procedures of a program as with-procedures takes them, and the first
+;; two of them that share data which this or that program changes.
+(define (loaded-from code)
+  (map (lambda (p) (cons (found-procedure-name p) (found-procedure-code p))) (program-procedures code)))
+(define shared
+  (case-lambda ((stored) (shared stored ""))
+               ((stored program) (sharing-procedures (loaded-from stored) program))))
+(define get-put "(define t (make-vector 5 0)) (define (put! i v) (vector-set! t i v)) (define (get i) (vector-ref t i))")
+(assert-equal "a variable one of them sets"
+              (shared "(define stack '()) (define (push! x) (set! stack (cons x stack)) x) (define (peek) (car stack))")
+              '("push!" "peek"))
+(assert-equal "whichever comes first"
+              (shared "(define stack '()) (define (peek) (car stack)) (define (push! x) (set! stack (cons x stack)) x)")
+              '("peek" "push!"))
+(assert-equal "a vector one of them fills" (shared get-put) '("put!" "get"))
+(assert-equal "in either order"
+              (sharing-procedures (reverse (loaded-from get-put)) "") '("get" "put!"))
+(assert-equal "past one that shares nothing"
+              (shared (string-append "(define (one) 1) " get-put " (define (two) 2)")) '("put!" "get"))
+(define rows "(define t (vector 1 2)) (define (row) t) (define (at i) (vector-ref t i))")
+(assert-equal "a vector the program changes" (shared rows "(vector-set! (row) 0 5)") '("row" "at"))
+(assert-equal "or fills" (shared rows "(vector-fill! (row) 5)") '("row" "at"))
+(assert-equal "or hands to a third one that changes it"
+              (sharing-procedures (append (loaded-from rows) (list (cons "put-first!" "(define (put-first! v x) (vector-set! v 0 x) v)")))
+                                  "(put-first! (row) 9) (at 0)")
+              '("row" "at"))
+(assert-equal "one nothing changes may be there twice" (shared rows "(at 1)") #f)
+(assert-equal "as may a number" (shared (string-append "(define k 1) (define (a v) (vector-set! v 0 k)) (define (b) k)")) #f)
+(define leaves "(define nil (list 'nil)) (define (leaf) nil) (define (leaf? t) (eq? t nil))")
+(assert-equal "a constant both bring is there once, so it is the same object"
+              (whole (loaded-from leaves) "(leaf? (leaf))")
+              "(define leaf:nil (list 'nil))\n(define (leaf) leaf:nil)\n(define (leaf? t) (eq? t leaf:nil))\n(leaf? (leaf))")
+(assert-equal "and nothing refuses it" (list (shared leaves "(leaf? (leaf))") (value-of (loaded-from leaves) "(leaf? (leaf))")) '(#f "#t"))
+(assert-equal "a third one finds it past one that brings another"
+              (whole (list (cons "a" "(define k 1)\n(define (a) k)") (cons "b" "(define k 2)\n(define (b) k)")
+                           (cons "c" "(define k 1)\n(define j 2)\n(define (c) (+ j k))")) "")
+              "(define a:k 1)\n(define (a) a:k)\n(define b:k 2)\n(define (b) b:k)\n(define c:j 2)\n(define (c) (+ c:j a:k))\n")
+(assert-equal "a helper procedure is there for each"
+              (whole (list (cons "a" "(define (h) 1)\n(define (a) (h))") (cons "b" "(define (h) 1)\n(define (b) (h))")) "")
+              "(define (a:h) 1)\n(define (a) (a:h))\n(define (b:h) 1)\n(define (b) (b:h))\n")
+(assert-equal "a constant made from another is not there once, so it is refused"
+              (shared "(define a (list 1)) (define b (cons 2 a)) (define (f) b) (define (g x) (eq? x b))") '("f" "g"))
+(let ((twins "(define f:nil (list 'nil))\n(define nil (list 'nil))\n"))
+  (assert-equal "so are two constants of one procedure that cannot be told apart"
+                (sharing-procedures (list (cons "a" (string-append twins "(define (a) (list f:nil nil))"))
+                                          (cons "b" (string-append twins "(define (b x) (list (eq? x f:nil) (eq? x nil)))"))) "")
+                '("a" "b")))
+(assert-equal "one procedure's own data is no matter" (shared "(define t (make-vector 5 0)) (define (put! i v) (vector-set! t i v))") #f)
+(assert-equal "nor is different data of one name"
+              (sharing-procedures (list (cons "a" "(define n 0)\n(define (a) (set! n (+ n 1)) n)") (cons "b" "(define n 5)\n(define (b) (set! n (+ n 1)) n)")) "")
+              #f)
+(assert-equal "nor is equal data whose names only end alike"
+              (sharing-procedures (list (cons "a" "(define an 0)\n(define (a) (set! an (+ an 1)) an)") (cons "b" "(define bn 0)\n(define (b) (set! bn (+ bn 1)) bn)")) "")
+              #f)
+(let* ((next "(define n 0)\n(define (next!) (set! n (+ n 1)) n)")
+       (loaded (list (cons "next!" next)))
+       (p (car (reverse (program-procedures (with-procedures loaded "(define (pair-up x) (cons (next!) x))"))))))
+  (assert-equal "data that came by loading is known under its new name"
+                (sharing-procedures (cons (cons "pair-up" (found-procedure-code p)) loaded) "") '("pair-up" "next!")))
+(assert-equal "none and one share nothing" (list (sharing-procedures '() "") (sharing-procedures (list (cons "f" h-and-f)) "")) '(#f #f))
+
+(display "\nTest 8: storing a program that called stored procedures\n")
+(let ((g (make-graph-store ":memory:"))
+      (loaded (list (cons "f" h-and-f))))
+  (define (get id) (graph-store-get g id))
+  (let ((ids (store-program-procedures! g "; Twice f.\n(define (g x) (f (f x)))\n(g 3)" "T" #f sandbox-evaluate loaded)))
+    (assert-equal "only the program's own are stored" (map (lambda (id) (graph-node-description (get id))) ids)
+                  '("(g x)\nTwice f.\nWritten for: T\nExample: (g 3) => 12"))
+    (assert-equal "with what they need of the loaded ones" (graph-node-body (get (car ids)))
+                  "(define (f:h x) (* 2 x))\n(define (f x) (f:h x))\n(define (g x) (f (f x)))")
+    (assert-equal "so they load alone"
+                  (value-of (list (cons "g" (graph-node-body (get (car ids))))) "(g 1)") "4")))
+
+(display "\nTest 9: the procedures a program may call\n")
+(let ((g (make-graph-store ":memory:")))
+  (define (add! name code) (graph-store-add-procedure! g name code (string-append "(" name ")") #f))
+  (define (correct! id) (graph-store-add-edge! g (graph-store-add-node! g "note" "wrong") id "revises" 1.0))
+  (define (names) (map car (procedures-to-load g (graph-store-procedures g))))
+  (let* ((f (add! "f" h-and-f))
+         (user (add! "user" (whole (list (cons "f" h-and-f)) "(define (user x) (f x))")))
+         ;; user, loaded in its turn.
+         (deep (add! "deep" (whole (list (cons "user" (graph-node-body (graph-store-get g user)))) "(define (deep x) (user x))")))
+         (h (add! "h" "(define (h x) (* 2 x))"))
+         (other (add! "other" "(define (h x) (* 3 x))\n(define (f x) (h x))\n(define (other x) (f x))")))
+    (assert-equal "name and code, in the order asked" (procedures-to-load g (list h f))
+                  (list (cons "h" "(define (h x) (* 2 x))") (cons "f" h-and-f)))
+    (assert-equal "all while none is corrected" (names) '("f" "user" "deep" "h" "other"))
+    (correct! f)
+    (assert-equal "one a note corrects takes along those that hold its code, under any name" (names) '("h" "other"))
+    (assert-equal "though it is asked for by its id" (procedures-to-load g (list f user)) '())
+    (let ((fixed (add! "f" "(define (h x) (* 4 x))\n(define (f x) (h x))")))
+      (assert-equal "its fixed version may be called" (names) '("h" "other" "f")))
+    (add! "f" "(define (f x) x)")
+    (assert-equal "a version replaced since still counts as corrected" (names) '("h" "other" "f"))
+    (add! "late" (string-append h-and-f "\n(define (late x) (f x))"))
+    (assert-equal "so does one stored after the note" (names) '("h" "other" "f"))))
+
 (test-exit)

@@ -2752,6 +2752,25 @@
   (assert-equal "hc-94 (null? (car lst)): kind" 'no-base-case
     (termination-violation-kind (car violations))))
 
+;; HC-139: a parameterize body holds definitions, as a let body does.
+(assert-rejected "hc-139 cdr defined in a parameterize body: rejected"
+  "(parameterize () (define (cdr x) x) (let f ((l (list 1))) (if (null? l) 0 (f (cdr l)))))")
+(assert-rejected "hc-139 cdr defined in a begin of a parameterize body: rejected"
+  "(parameterize () (begin (define (cdr x) x)) (let f ((l (list 1))) (if (null? l) 0 (f (cdr l)))))")
+(assert-rejected "hc-139 cdr defined after the function that uses it in a parameterize body: rejected"
+  "(parameterize () (define (f x) (if (null? x) 0 (f (cdr x)))) (define cdr (lambda (y) y)) (f (list 1)))")
+;; The parameters and their values are outside the body's scope.
+(assert-no-violations "hc-139 a parameter's value does not see the body's cdr: accepted"
+  (check-source-termination
+    "(define p (case-lambda (() 0) ((x) x))) (define (g l) (if (null? l) 0 (parameterize ((p (g (cdr l)))) (define (cdr x) x) (cdr 1)))) (g (list 1 2))"))
+(assert-rejected "hc-139 a parameter's value sees an enclosing cdr: rejected"
+  "(define p (case-lambda (() 0) ((x) x))) (define (g l) (define (cdr x) x) (if (null? l) 0 (parameterize ((p (g (cdr l)))) 1))) (g (list 1 2))")
+(assert-rejected "hc-139 the parameter itself sees an enclosing cdr: rejected"
+  "(define (g l) (define (cdr x) x) (if (null? l) 0 (parameterize (((g (cdr l)) 1)) 1))) (g (list 1 2))")
+(assert-no-violations "hc-139 descent by the builtin cdr in a parameterize body: accepted"
+  (check-source-termination
+    "(define p (case-lambda (() 0) ((x) x))) (parameterize ((p 1)) (define (len l) (if (null? l) 0 (+ 1 (len (cdr l))))) (len (list 1 2)))"))
+
 ;; ============================================================
 ;; Results
 ;; ============================================================

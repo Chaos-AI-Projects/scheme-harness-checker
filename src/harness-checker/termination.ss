@@ -3261,6 +3261,15 @@
                                  (car tail))
                              (rn-body (cdr tail) env)))
                     e))
+               ;; A binding here is (parameter value), both expressions in env.
+               ((parameterize)
+                (if (pair? tail)
+                    (cons* 'parameterize
+                           (if (list? (car tail))
+                               (map (lambda (b) (rn-generic b env)) (car tail))
+                               (car tail))
+                           (rn-body (cdr tail) env))
+                    e))
                ((do)
                 (if (and (pair? tail) (list? (car tail)) (pair? (cdr tail)))
                     (let ((inner (bind-local env (binding-names (car tail)))))

@@ -843,6 +843,449 @@
   (assert-has-type-error "a rebound not narrows nothing" '>=
     (get-type-errors result)))
 
+;; A set! belongs to the binding it assigns
+(let ((result (check-source-types
+               "(define (f l) (let ((n 0)) (define (g n) (set! n \"x\") n) (g 1) (+ n (length l))))")))
+  (assert-no-errors "a set! of an inner define's parameter stays inside"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((n 0)) (define g (lambda (n) (set! n \"x\") n)) (g 1) (+ n (length l))))")))
+  (assert-no-errors "a set! of an inner lambda define's parameter stays inside"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((n 0)) (do ((n l (cdr n))) ((null? n)) (set! n (list 1 2))) (+ n 1)))")))
+  (assert-no-errors "a set! of a do variable stays inside"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (let ((n 0)) (set! n 1) (let* ((n \"a\") (u (lambda () (set! n \"b\")))) (u)) (+ n 1)))")))
+  (assert-no-errors "a set! in a let* init closure stays with the let* variable"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (let ((n 0)) (define (g) (define n \"a\") (set! n \"b\") n) (g) (+ n 1)))")))
+  (assert-no-errors "a set! of an inner defined variable stays inside"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (let ((n 0)) (define (g) (begin (define n \"a\")) (set! n \"b\") n) (g) (+ n 1)))")))
+  (assert-no-errors "a set! of a variable defined in a spliced begin stays inside"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (let ((n 0)) (let n ((i 0)) (set! n \"b\")) (+ n 1)))")))
+  (assert-no-errors "a set! of a named let's own name stays inside"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (g a) a) (define (f l) (let ((n 0)) (define (g n) (set! n \"x\") n) (g 1) (+ n (length l))))")))
+  (assert-no-errors "an inner define of a top-level function's name keeps its own parameters"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (let ((n 0)) (define (g m) (set! n \"x\")) (g 1) (+ n 1)))")))
+  (assert-has-type-error "a set! in an inner define still reaches the outer variable" '+
+    (get-type-errors result)))
+
+;; Every set! that can run is seen: init closures, case clauses, copies
+(let ((result (check-source-types
+               "(define (f xs) (let* ((best #f) (upd (lambda (x) (when (or (not best) (< x best)) (set! best x))))) (for-each upd xs) (or (not best) (< best 9))))")))
+  (assert-no-errors "let*: a set! in an init closure widens"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f xs) (letrec ((best #f) (upd (lambda (x) (when (or (not best) (< x best)) (set! best x))))) (for-each upd xs) (or (not best) (< best 9))))")))
+  (assert-no-errors "letrec: a set! in an init closure widens"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f xs) (letrec* ((best #f) (upd (lambda (x) (when (or (not best) (< x best)) (set! best x))))) (for-each upd xs) (or (not best) (< best 9))))")))
+  (assert-no-errors "letrec*: a set! in an init closure widens"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (letrec ((n 0) (u (lambda () (set! n \"x\")))) (u) (+ n 1)))")))
+  (assert-has-type-error "letrec: a set! in an init closure adds its type" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f xs) (let ((best #f)) (for-each (lambda (x) (case x ((1 2) (set! best x)) (else (set! best 3)))) xs) (or (not best) (< best 100))))")))
+  (assert-no-errors "a set! in a case clause widens"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f x) (case x ((1) (+ \"a\" 1)) (else 0)))")))
+  (assert-has-type-error "a case clause is checked" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f x) (+ 1 (case x ((1) \"a\") (else 0))))")))
+  (assert-no-errors "a case is typed Any"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f xs) (let ((a #f) (b #f)) (for-each (lambda (x) (when (or (not a) (< x a)) (set! b a) (set! a x))) xs) (or (not b) (< b 100))))")))
+  (assert-no-errors "a copy of a widened variable widens"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (let ((a 0) (b 0) (c 0)) (set! c b) (set! b a) (set! a \"x\") (+ c 1)))")))
+  (assert-has-type-error "a copy brings the copied variable's types" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (let ((k 0)) (set! k (lambda () k)) k))")))
+  (assert-no-errors "a variable that is assigned itself in a closure reaches a fixed point"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (let ((k 0)) (set! k (lambda () k)) (+ k 1)))")))
+  (assert-has-type-error "a variable set! to a closure over itself is a procedure" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (let ((k 0)) (set! k (lambda r k)) (+ k 1)))")))
+  (assert-has-type-error "a variable set! to a variadic closure over itself is a procedure" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((k (lambda (x) 1))) (set! k (lambda (a b . r) 1)) (for-each k l)))")))
+  (assert-has-type-error "a set! procedure keeps its least argument count" 'for-each
+    (get-type-errors result)))
+
+;; A chain of copies carries a type one variable further in each pass
+(define (copy-chain n)
+  (let ((v (lambda (i) (string-append "v" (number->string i)))))
+    (let loop ((i 0) (bindings "") (copies ""))
+      (if (= i n)
+          (string-append "(define (f) (let (" bindings "(" (v n) " 0)) " copies
+                         "(set! " (v n) " \"x\") (+ v0 1)))")
+          (loop (+ i 1)
+                (string-append bindings "(" (v i) " 0) ")
+                (string-append copies "(set! " (v i) " " (v (+ i 1)) ") "))))))
+
+(assert-has-type-error "a type copied through twelve variables arrives" '+
+  (get-type-errors (check-source-types (copy-chain 12))))
+
+;; if, when, unless and cond narrow what they test (HC-136)
+(let ((result (check-source-types
+               "(define (f l) (let ((prev (car l)) (total 0)) (for-each (lambda (x) (when prev (set! total (+ total prev))) (set! prev #f)) l) total))")))
+  (assert-no-errors "when narrows"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((prev (car l)) (total 0)) (for-each (lambda (x) (unless (not prev) (set! total (+ total prev))) (set! prev #f)) l) total))")))
+  (assert-no-errors "unless (not x) narrows"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((prev (car l)) (total 0)) (for-each (lambda (x) (if prev (set! total (+ total prev))) (set! prev #f)) l) total))")))
+  (assert-no-errors "if narrows its then branch"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((prev (car l)) (total 0)) (for-each (lambda (x) (if (not prev) 0 (set! total (+ total prev))) (set! prev #f)) l) total))")))
+  (assert-no-errors "if (not x) narrows its else branch"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((prev (car l)) (total 0)) (for-each (lambda (x) (cond (prev (set! total (+ total prev)))) (set! prev #f)) l) total))")))
+  (assert-no-errors "cond narrows a clause's body"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((prev (car l)) (total 0)) (for-each (lambda (x) (if (and prev (< x 3)) (set! total (+ total prev))) (set! prev #f)) l) total))")))
+  (assert-no-errors "an and test narrows every operand's variable"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((prev (car l)) (total 0)) (for-each (lambda (x) (if (or (< x 3) (not prev)) 0 (set! total (+ total prev))) (set! prev #f)) l) total))")))
+  (assert-no-errors "a false or narrows every operand's variable"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((prev (car l)) (total 0)) (for-each (lambda (x) (if (or prev (< x 3)) (set! total (+ total prev))) (set! prev #f)) l) total))")))
+  (assert-has-type-error "a true or narrows nothing" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((prev (car l)) (total 0)) (for-each (lambda (x) (if (and (not prev) (< x 3)) 0 (set! total (+ total prev))) (set! prev #f)) l) total))")))
+  (assert-has-type-error "a false and narrows nothing" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((prev (car l)) (total 0)) (for-each (lambda (x) (when prev 1) (set! total (+ total prev)) (set! prev #f)) l) total))")))
+  (assert-has-type-error "when does not narrow after itself" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((prev (car l)) (total 0)) (for-each (lambda (x) (if prev 0 (set! total (+ total prev))) (set! prev #f)) l) total))")))
+  (assert-has-type-error "if does not narrow its else branch by a true test" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((prev (car l)) (total 0)) (for-each (lambda (x) (unless prev (set! total (+ total prev))) (set! prev #f)) l) total))")))
+  (assert-has-type-error "unless does not narrow by a true test" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((cur (list 1 2)) (out 0)) (for-each (lambda (x) (if (null? cur) (set! out 1) (set! out (car cur))) (set! cur '())) l) out))")))
+  (assert-no-errors "a failed null? drops Null"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((cur (list 1 2)) (out 0)) (for-each (lambda (x) (when (pair? cur) (set! out (car cur))) (set! cur '())) l) out))")))
+  (assert-no-errors "pair? drops Null"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((cur (list 1 2)) (out 0)) (for-each (lambda (x) (when (null? cur) (set! out (car cur))) (set! cur '())) l) out))")))
+  (assert-has-type-error "a true null? does not drop Null" 'car
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((cur (list 1 2)) (out 0)) (for-each (lambda (x) (unless (pair? cur) (set! out (car cur))) (set! cur '())) l) out))")))
+  (assert-has-type-error "a failed pair? drops nothing" 'car
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (null? x) #f) (define (f l) (let ((cur (list 1 2)) (out 0)) (for-each (lambda (x) (if (null? cur) (set! out 1) (set! out (car cur))) (set! cur '())) l) out))")))
+  (assert-has-type-error "a rebound null? narrows nothing" 'car
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (let ((v 0)) (set! v \"s\") (if (string? v) (string-length v) (+ v 1))))")))
+  (assert-no-errors "string? and number? split a union"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (let ((v 0)) (set! v \"s\") (if (number? v) (+ v 1) (string-length v))))")))
+  (assert-no-errors "number? narrows"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (let ((v 0)) (set! v \"s\") (if (string? v) (+ v 1) 0)))")))
+  (assert-has-type-error "string? keeps the String" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f xs) (let ((best #f)) (for-each (lambda (x) (cond ((not best) (set! best x)) ((< x best) (set! best x)))) xs) best))")))
+  (assert-no-errors "the cond form of the best-so-far loop"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f xs) (let ((best #f)) (for-each (lambda (x) (if (not best) (set! best x) (if (< x best) (set! best x)))) xs) best))")))
+  (assert-no-errors "the if form of the best-so-far loop"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((cur (length l)) (n 0)) (do ((i 0 (+ i 1))) ((not cur) n) (set! n (+ n cur)) (set! cur #f))))")))
+  (assert-no-errors "a do exit test narrows the commands"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((cur #f)) (do ((i 0 (+ i 1))) (cur (+ cur 1)) (set! cur i))))")))
+  (assert-no-errors "a do exit test narrows the results"
+    (get-type-errors result)))
+
+;; A set! ends the narrowing, in the test or later, and so does a loop back
+(let ((result (check-source-types
+               "(define (f l) (let ((m (length l))) (set! m #f) (when m (+ m 1))))")))
+  (assert-no-errors "the narrowed variable"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((m (length l))) (set! m #f) (when m (set! m #f) (+ m 1))))")))
+  (assert-has-type-error "a set! ends the narrowing for what follows" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((m (length l))) (set! m #f) (and m (begin (set! m #f) #t) (+ m 1))))")))
+  (assert-has-type-error "a set! in an operand ends an and's narrowing" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((m (length l))) (set! m #f) (when (and m (begin (set! m #f) #t)) (+ m 1))))")))
+  (assert-has-type-error "a set! in the test ends its narrowing" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((m (length l))) (set! m #f) (when m (let ((k (begin (set! m #f) 1))) (+ m k)))))")))
+  (assert-has-type-error "a set! in a let init ends the narrowing in its body" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((m (length l))) (set! m #f) (when m (let* ((j (begin (set! m #f) 1)) (k (+ m 1))) k))))")))
+  (assert-has-type-error "a set! in a let* init ends the narrowing in the next" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((m (length l))) (set! m #f) (when m (for-each (lambda (x) (+ m 1) (set! m #f)) l))))")))
+  (assert-has-type-error "a set! later in a lambda reaches its start" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((m (length l))) (set! m #f) (when m (let loop ((i 0)) (+ m 1) (set! m #f) (loop 1)))))")))
+  (assert-has-type-error "a set! later in a named let reaches its start" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((m (length l))) (set! m #f) (when m (do ((i 0 (+ i 1))) ((= i 3)) (+ m 1) (set! m #f)))))")))
+  (assert-has-type-error "a set! later in a do reaches its start" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((m (length l))) (set! m #f) (do ((i 0 (begin (set! m #f) 1))) ((not m)) (+ m 1) (set! m #f) (+ m 1))))")))
+  (assert-has-type-error "a set! in a do step ends the test's narrowing" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((m (length l))) (set! m #f) (when m (let () (define (g) (+ m 1) (set! m #f)) (g) (g)))))")))
+  (assert-has-type-error "a set! in a define's body reaches its start" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((m (length l))) (set! m #f) (let ((k 0)) (when m (set! k 1) (+ m k)))))")))
+  (assert-no-errors "a set! of another variable keeps the narrowing"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (let ((n 0)) (let ((n #f)) (when n (set! n 1))) (+ n 1)))")))
+  (assert-no-errors "a use after an inner variable of the name is set! keeps the outer type"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((cur (length l))) (set! cur #f) (do ((i 0 (+ i cur))) ((not cur) i) 1)))")))
+  (assert-no-errors "a do exit test narrows the steps"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((cur (length l))) (do ((i 0 (+ i cur))) ((not cur) i) (set! cur #f))))")))
+  (assert-has-type-error "a set! in a do command reaches the steps" '+
+    (get-type-errors result)))
+
+;; Only a set! widens: an init's own union with an Any in it stays
+(let ((result (check-source-types
+               "(define (f c y) (let ((x (if c 0 y))) (+ x 1)))")))
+  (assert-has-type-error "an init's type is kept when nothing assigns the variable" '+
+    (get-type-errors result)))
+
+(for-each
+ (lambda (source)
+   (assert-equal (string-append source " names only the live branch's type") '("Number")
+     (map type-error-actual (get-type-errors (check-source-types source)))))
+ '("(let ((x #f)) (string-length (cond (x x) (else 0))))"
+   "(let ((x #f)) (string-length (if x x 0)))"))
+
+;; A set! of a value that passes the test keeps the narrowing
+(let ((result (check-source-types
+               "(define (f l) (let ((best #f)) (set! best (car l)) (and best (begin (set! best (+ best 1)) (< best 10)))))")))
+  (assert-no-errors "a set! of a Number keeps the variable from being #f"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((best #f)) (set! best (car l)) (or (not best) (begin (for-each (lambda (x) (set! best (max best x))) l) (> best 3)))))")))
+  (assert-no-errors "a set! of a Number in a loop keeps it"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((best #f)) (set! best (car l)) (when best (set! best (* best 2)) (+ best 1))))")))
+  (assert-no-errors "a set! of a Number in a when keeps it"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((best #f)) (set! best (car l)) (when best (set! best (cdr best)) (+ best 1))))")))
+  (assert-no-errors "a set! of an Any keeps it"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((best #f)) (set! best (car l)) (when best (set! best (* best 2)) (set! best #f) (+ best 1))))")))
+  (assert-has-type-error "a later set! of #f ends it" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((best #f)) (set! best (car l)) (and best (begin (let ((best 1)) (set! best #f)) (< best 10)))))")))
+  (assert-no-errors "a set! of an inner variable of the same name keeps it"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((best #f)) (set! best (car l)) (when (and (begin (set! best #f) #t) best) (+ best 1))))")))
+  (assert-no-errors "a test after a set! in the same and narrows"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((best #f)) (set! best (car l)) (when best (when (not (begin (set! best #f) 1)) 1) (+ best 1))))")))
+  (assert-has-type-error "a set! in a one-operand test ends the narrowing before it" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((best #f)) (set! best (car l)) (when best (when (eq? (begin (set! best #f) 1) 1) (+ best 1)))))")))
+  (assert-has-type-error "a set! in a two-operand test ends the narrowing before it" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((best #f)) (set! best (car l)) (when best (when (zero? (begin (set! best #f) 0)) (+ best 1)))))")))
+  (assert-has-type-error "a set! in a one-operand test ends the narrowing in its branch" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((best #f)) (set! best (car l)) (when best (when (begin (set! best #f) 1) (+ best 1)))))")))
+  (assert-has-type-error "a set! in a test with no variable ends the narrowing in its branch" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f l) (let ((best #f)) (set! best (car l)) (when best (if (and (begin (set! best #f) #t) (null? l)) 0 (+ best 1)))))")))
+  (assert-has-type-error "a set! in a false and ends the narrowing" '+
+    (get-type-errors result)))
+
+;; A branch that cannot run reports nothing, and gives its if no type
+(let ((result (check-source-types
+               "(define (f) (let ((x #f)) (if x (+ x 1) 0)))")))
+  (assert-no-errors "a branch under a test known to be #f"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f xs) (let ((a #f) (b 0)) (for-each (lambda (x) (cond ((not a) (set! a x)) ((< x a) (set! b a) (set! a x)))) xs) (+ b 1)))")))
+  (assert-no-errors "a copy made in a branch no first pass reaches"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f) (let ((x #f)) (+ 1 (if x x 0))))")))
+  (assert-no-errors "an if whose other branch cannot run"
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f c) (let ((x #f)) (+ 1 (if c x 0))))")))
+  (assert-has-type-error "an if neither of whose uses is dead" '+
+    (get-type-errors result)))
+
+(let ((result (check-source-types
+               "(define (f x) (let ((v #f) (n 0)) (set! v x) (when (number? v) (set! n v)) (string-length n)))")))
+  (assert-no-errors "a predicate keeps an Any as Any"
+    (get-type-errors result)))
+
+(for-each
+ (lambda (source)
+   (assert-true (string-append source " does not crash the type pass")
+     (not (crashes? source))))
+ '("(case)" "(case 1 2)" "(if (not) 1 2)" "(do () (#t) 1 . 2)" "(define (f) () 1)"
+   "(case 1 (2 3) . 4)" "(let 5 1)"))
+
+(assert-true "a named let missing its name's binding list does not crash the type pass"
+  (not (crashes? "(let rec loop ((l 1)) l)")))
+
+;; Each nested let used to double the work (0.6 s at depth 15, 2.2 s at 22)
+(let* ((depth 60)
+       (source (let nest ((i 0))
+                 (if (= i depth)
+                     "0"
+                     (let ((v (string-append "v" (number->string i))))
+                       (string-append "(let ((" v " 0)) (set! " v " 1) " (nest (+ i 1)) ")"))))))
+  (assert-no-errors "sixty nested lets that each set! their variable are checked in linear time"
+    (get-type-errors (check-source-types source))))
+
 ;; ===================================================================
 ;; Test Group: let-values binds its formals (HC-86)
 ;; ===================================================================

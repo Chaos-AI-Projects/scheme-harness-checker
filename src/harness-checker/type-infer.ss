@@ -1,7 +1,7 @@
 ;; type-infer.ss
 ;; Pass 2: Forward type inference and call-site checking.
 ;;
-;; Single forward pass over the AST:
+;; Forward pass over the AST, repeated until the set! types settle:
 ;; - Infers types of expressions from literals, known operators, and bindings
 ;; - Checks call sites against function signatures (arity + argument types)
 ;; - Uses Pass 1 results for user-defined function parameter types
@@ -40,9 +40,18 @@
   ;; Returns: list of type-error records
   (define (check-types exprs signatures param-types param-arities)
     (let ((errors '())
-          ;; While a let body is probed for its set! values (HC-78), an alist
-          ;; of (symbol . type), one entry per set!; #f otherwise
-          (set-log #f))
+          ;; A variable is one cell, a (symbol . type) pair in the environment,
+          ;; so an inner variable of the same name is never confused with it.
+          ;; sites maps a let variable's cell to its (name init) binding form.
+          (sites (make-eq-hashtable))
+          ;; Cells that hold what a test showed of an outer cell of that name
+          (narrowed (make-eq-hashtable))
+          ;; set! form -> the binding form of the variable it assigns
+          (targets (make-eq-hashtable))
+          ;; Binding form -> types of the values its set! forms give it, and
+          ;; set! form -> types of the values it gives
+          (assigned (make-eq-hashtable))
+          (assigned-grew? #f))
 
       (define (record-error! err)
         (set! errors (cons err errors)))
@@ -124,8 +133,7 @@
                ((eq? head 'set!)
                 (when (and (pair? (cdr expr)) (pair? (cddr expr)))
                   (let ((t (infer (caddr expr) env)))
-                    (when set-log
-                      (set! set-log (cons (cons (cadr expr) t) set-log)))))
+                    (record-set! expr (assq (cadr expr) env) t)))
                 type:void)
 
                ;; Cond
@@ -135,23 +143,15 @@
                ;; When/unless
                ((memq head '(when unless))
                 (if (pair? (cdr expr))
-                    (begin
-                      (infer (cadr expr) env)
-                      (let ((body (cddr expr)))
-                        (if (pair? body)
-                            (let loop ((remaining body))
-                              (if (null? (cdr remaining))
-                                  (infer (car remaining) env)
-                                  (begin (infer (car remaining) env)
-                                         (loop (cdr remaining)))))
-                            type:void)))
+                    (let ((test (cadr expr)))
+                      (infer test env)
+                      (infer-body (cddr expr)
+                                  (after test (eq? head 'when) env)))
                     type:void))
 
                ;; And/or. A later operand of an and runs only when the earlier
-               ;; ones were true, so a bound symbol used as an operand is
-               ;; narrowed for the rest of the chain (HC-77). A later operand
-               ;; of an or runs only when the earlier ones were #f, so x in an
-               ;; operand (not x) is narrowed the same way (HC-78).
+               ;; ones were true, and one of an or when they were #f, so each
+               ;; operand sees what the ones before it showed (HC-77, HC-78).
                ((memq head '(and or))
                 (let ((sub-exprs (cdr expr)))
                   (if (null? sub-exprs)
@@ -163,17 +163,18 @@
                                   (or-false t)
                                   t)
                               (loop (cdr remaining)
-                                    (cond
-                                      ((eq? head 'and)
-                                       (narrow-truthy (car remaining) env))
-                                      ((negated-symbol (car remaining) env)
-                                       => (lambda (sym) (narrow-truthy sym env)))
-                                      (else env)))))))))
+                                    (after (car remaining) (eq? head 'and) env))))))))
 
-               ;; Case
+               ;; Case: any clause may run
                ((eq? head 'case)
-                (when (pair? (cdr expr))
-                  (infer (cadr expr) env))
+                (when (and (pair? (cdr expr)) (list? (cddr expr)))
+                  (let ((key (cadr expr)))
+                    (infer key env)
+                    (let ((env (reassign key env)))
+                      (for-each (lambda (clause)
+                                  (when (and (pair? clause) (list? (cdr clause)))
+                                    (infer-body (cdr clause) env)))
+                                (cddr expr)))))
                 type:any)
 
                ;; Do
@@ -202,24 +203,115 @@
              (append (if (type-union? t) (type-union-members t) (list t))
                      (list type:false)))))
 
-      ;; After test is known true, a bound symbol test cannot be #f, so False
-      ;; leaves its union. Bool stays: it may be #t. Any other test looks up
-      ;; as Any and narrows nothing.
-      (define (narrow-truthy test env)
-        (let ((t (env-lookup test env)))
-          (if (type-union? t)
-              (cons (cons test
-                          (simplify-union
-                           (filter (lambda (m) (not (type=? m type:false)))
-                                   (type-union-members t))))
-                    env)
-              env)))
+      ;; ---------------------------------------------------------------
+      ;; Narrowing: what a test shows about the variables in it
+      ;; ---------------------------------------------------------------
 
-      ;; x when test is (not x) and not is the builtin, else #f.
-      (define (negated-symbol test env)
-        (and (pair? test) (eq? (car test) 'not) (not (assq 'not env))
-             (pair? (cdr test)) (symbol? (cadr test)) (null? (cddr test))
-             (cadr test)))
+      ;; The environment once test has run and was true (truth #t) or #f
+      (define (after test truth env)
+        (cond
+          ((symbol? test) (narrow test 'true truth env))
+          ((and (pair? test) (pair? (cdr test)) (list? (cdr test))
+                (not (assq (car test) env)))
+           (let ((arg (cadr test)))
+             (cond
+               ((eq? (car test) (if truth 'and 'or))
+                (fold-left (lambda (acc arg) (after arg truth acc)) env (cdr test)))
+               ((not (null? (cddr test))) (reassign test env))
+               ((eq? (car test) 'not) (after arg (not truth) env))
+               ((and (symbol? arg) (assq (car test) type-predicates))
+                => (lambda (p) (narrow arg (cdr p) truth env)))
+               (else (reassign test env)))))
+          (else (reassign test env))))
+
+      ;; Predicate -> the base type it holds for. pair? holds for no base type.
+      (define type-predicates
+        '((null? . Null) (number? . Number) (string? . String)
+          (char? . Char) (symbol? . Symbol) (pair? . pair)))
+
+      ;; Drops from sym's type the members that cannot pass the test, or that
+      ;; cannot fail it when truth is #f. With no member left the code under
+      ;; the test cannot run, and the empty union fits every argument.
+      (define (narrow sym kind truth env)
+        (let ((cell (assq sym env)))
+          (if (not cell)
+              env
+              (let* ((members (type-members (cdr cell)))
+                     (kept (filter
+                            (lambda (m)
+                              (not (eq? (passes-test m kind) (if truth 'no 'yes))))
+                            members)))
+                (if (= (length kept) (length members))
+                    env
+                    (cons (narrowed-cell cell (join kept)) env))))))
+
+      ;; A cell of type t for the same variable as cell
+      (define (narrowed-cell cell t)
+        (let ((new (cons (car cell) t)))
+          (hashtable-set! narrowed new #t)
+          (hashtable-set! sites new (hashtable-ref sites cell #f))
+          new))
+
+      ;; Whether every value of type m passes the test kind: yes, no or maybe
+      (define (passes-test m kind)
+        (cond
+          ((or (type-any? m) (type-var? m)) 'maybe)
+          ((eq? kind 'true)
+           (cond ((type=? m type:false) 'no)
+                 ((type=? m type:bool) 'maybe)
+                 (else 'yes)))
+          ((type-base? m) (if (eq? (type-base-name m) kind) 'yes 'no))
+          ((type-record? m) 'maybe)
+          ((type-list? m) (if (memq kind '(pair Null)) 'maybe 'no))
+          ((type-pair? m) (if (eq? kind 'pair) 'yes 'no))
+          (else 'no)))
+
+      ;; The environment once form has run: a narrowed variable may also hold
+      ;; what a set! in form gave it. The body of a loop or a procedure starts
+      ;; from this too, as it may run again. A set! is not seen by a procedure
+      ;; made before it, by another part of the same call, or by the caller
+      ;; of a procedure that holds it: the checker prefers a missed error to
+      ;; a false one.
+      (define (reassign form env)
+        (if (not (exists (lambda (cell) (hashtable-ref narrowed cell #f)) env))
+            env
+            (let ((sets (known-sets form)))
+              (map (lambda (cell)
+                     (let ((types (if (hashtable-ref narrowed cell #f)
+                                      (types-given sets (hashtable-ref sites cell #f))
+                                      '())))
+                       (if (null? types)
+                           cell
+                           (narrowed-cell cell (widen (cdr cell) types)))))
+                   env))))
+
+      (define (types-given sets site)
+        (apply append
+               (map (lambda (s) (hashtable-ref assigned s '()))
+                    (filter (lambda (s) (eq? (hashtable-ref targets s #f) site))
+                            sets))))
+
+      ;; The set! forms in form that assign a let variable
+      (define (known-sets form)
+        (let walk ((form form) (found '()))
+          (if (pair? form)
+              (walk (car form)
+                    (walk (cdr form)
+                          (if (hashtable-ref targets form #f) (cons form found) found)))
+              found)))
+
+      ;; The members of a type, those of nested unions included
+      (define (type-members t)
+        (if (type-union? t)
+            (apply append (map type-members (type-union-members t)))
+            (list t)))
+
+      ;; The union of types; none, or only empty unions, give the empty union
+      (define (join types)
+        (let ((live (filter (lambda (t) (pair? (type-members t))) types)))
+          (if (null? live)
+              (make-type-union '())
+              (simplify-union live))))
 
       ;; ---------------------------------------------------------------
       ;; Infer type of quoted data
@@ -259,10 +351,9 @@
                (params (extract-params formals))
                (param-types-local
                 (map (lambda (p) (cons p type:any)) params))
-               (new-env (append param-types-local env)))
+               (new-env (append param-types-local (reassign body env))))
           ;; Infer body in new env
-          (let ((return-type
-                 (scoped-log params (lambda () (infer-body body new-env)))))
+          (let ((return-type (infer-body body new-env)))
             ;; A rest formal makes the lambda variadic over its fixed formals (HC-93)
             (if (list? formals)
                 (make-type-fn (map (lambda (_) type:any) params) return-type)
@@ -278,37 +369,27 @@
             (cond
               ;; (define (f args...) body...)
               ((pair? (car rest))
-               (let* ((name (caar rest))
-                      (formals (cdar rest))
-                      (params (extract-params formals))
-                      (body (cdr rest))
-                      ;; Look up Pass 1 constraints for this function
-                      (fn-constraints (assq name param-types))
-                      (param-env
-                       (if fn-constraints
-                           (cdr fn-constraints)
-                           (map (lambda (p) (cons p type:any)) params)))
-                      (new-env (append param-env env)))
-                 (infer-body body new-env)))
+               (infer-define-body (caar rest) (cdar rest) (cdr rest) env))
               ;; (define name (lambda (params...) body...))
               ((and (symbol? (car rest)) (pair? (cdr rest))
                     (pair? (cadr rest)) (eq? (caadr rest) 'lambda))
-               (let* ((name (car rest))
-                      (lam (cadr rest))
-                      (formals (cadr lam))
-                      (params (extract-params formals))
-                      (body (cddr lam))
-                      (fn-constraints (assq name param-types))
-                      (param-env
-                       (if fn-constraints
-                           (cdr fn-constraints)
-                           (map (lambda (p) (cons p type:any)) params)))
-                      (new-env (append param-env env)))
-                 (infer-body body new-env)))
+               (let ((lam (cadr rest)))
+                 (infer-define-body (car rest) (cadr lam) (cddr lam) env)))
               ;; (define x val)
               ((and (symbol? (car rest)) (pair? (cdr rest)))
                (infer (cadr rest) env))
               (else (values))))))
+
+      ;; Each parameter gets its type from Pass 1, which knows top-level
+      ;; functions only: an inner define may share a name with one.
+      (define (infer-define-body name formals body env)
+        (let* ((found (assq name param-types))
+               (constraints (if found (cdr found) '()))
+               (param-env (map (lambda (p)
+                                 (let ((c (assq p constraints)))
+                                   (cons p (if c (cdr c) type:any))))
+                               (extract-params formals))))
+          (infer-body body (append param-env (reassign body env)))))
 
       ;; ---------------------------------------------------------------
       ;; If
@@ -318,10 +399,10 @@
           (when (pair? parts)
             (infer (car parts) env))  ;; test
           (if (and (pair? parts) (pair? (cdr parts)))
-              (let ((then-type (infer (cadr parts) env)))
+              (let ((then-type (infer (cadr parts) (after (car parts) #t env))))
                 (if (pair? (cddr parts))
-                    (let ((else-type (infer (caddr parts) env)))
-                      (simplify-union (list then-type else-type)))
+                    (join (list then-type
+                                (infer (caddr parts) (after (car parts) #f env))))
                     then-type))
               type:any)))
 
@@ -336,67 +417,50 @@
               (cond
                 ;; Named let: (let name ((var val) ...) body...)
                 ((and (eq? head 'let) (symbol? (car rest)))
-                 (let ((bindings (if (pair? (cdr rest)) (cadr rest) '()))
+                 (let ((bindings (if (and (pair? (cdr rest)) (pair? (cadr rest)))
+                                     (cadr rest)
+                                     '()))
                        (body (if (pair? (cdr rest)) (cddr rest) '())))
-                   (let* ((bind-env
-                           (if (pair? bindings)
-                               (map (lambda (b)
-                                      (cons (car b)
-                                            (if (pair? (cdr b))
-                                                (infer (cadr b) env)
-                                                type:any)))
-                                    bindings)
-                               '()))
-                          (new-env (append bind-env env)))
-                     (infer-let-body body new-env (map car bindings)))))
+                   (infer-body body
+                               (append (map (lambda (b) (bind b env)) bindings)
+                                       (cons (cons (car rest) type:any)
+                                             (reassign (cdr rest) env))))))
 
                 ;; Regular let/letrec/let*
                 (else
-                 (let ((bindings (car rest))
+                 (let ((bindings (if (pair? (car rest)) (car rest) '()))
                        (body (cdr rest)))
-                   (if (not (pair? bindings))
-                       (infer-body body env)
-                       (let* ((bind-env
-                               (cond
-                                 ((eq? head 'let*)
-                                  ;; Sequential binding
-                                  (let loop ((remaining bindings) (acc-env env))
-                                    (if (null? remaining)
-                                        acc-env
-                                        (let* ((b (car remaining))
-                                               (var (car b))
-                                               (val-type (if (pair? (cdr b))
-                                                             (infer (cadr b) acc-env)
-                                                             type:any)))
-                                          (loop (cdr remaining)
-                                                (cons (cons var val-type) acc-env))))))
-                                 ((memq head '(letrec letrec*))
-                                  ;; All names visible in init exprs
-                                  (let ((pre-env
-                                         (append
-                                          (map (lambda (b) (cons (car b) type:any))
-                                               bindings)
-                                          env)))
-                                    (append
-                                     (map (lambda (b)
-                                            (cons (car b)
-                                                  (if (pair? (cdr b))
-                                                      (infer (cadr b) pre-env)
-                                                      type:any)))
-                                          bindings)
-                                     env)))
-                                 (else
-                                  ;; Regular let: init exprs in outer env
-                                  (append
-                                   (map (lambda (b)
-                                          (cons (car b)
-                                                (if (pair? (cdr b))
-                                                    (infer (cadr b) env)
-                                                    type:any)))
-                                        bindings)
-                                   env))))
-                              (new-env bind-env))
-                         (infer-let-body body new-env (map car bindings))))))))))
+                   (infer-body
+                    body
+                    (cond
+                      ((eq? head 'let*)
+                       ;; Sequential binding
+                       (fold-left (lambda (acc b)
+                                    (cons (bind b acc) (reassign b acc)))
+                                  env bindings))
+                      ((memq head '(letrec letrec*))
+                       ;; All names visible in init exprs
+                       (let* ((outer (reassign bindings env))
+                              (pre-env (append (map (lambda (b) (cell-for b type:any))
+                                                    bindings)
+                                               outer)))
+                         (append (map (lambda (b) (bind b pre-env)) bindings)
+                                 outer)))
+                      (else
+                       ;; Regular let: init exprs in outer env
+                       (append (map (lambda (b) (bind b env)) bindings)
+                               (reassign bindings env)))))))))))
+
+      ;; The cell for binding form b, whose init sees env. The variable holds
+      ;; every value a set! gives it, not only its init (HC-78).
+      (define (bind b env)
+        (cell-for b (widen (if (pair? (cdr b)) (infer (cadr b) env) type:any)
+                           (hashtable-ref assigned b '()))))
+
+      (define (cell-for b t)
+        (let ((cell (cons (car b) t)))
+          (hashtable-set! sites cell b)
+          cell))
 
       ;; (let-values ((formals init) ...) body ...). Formals take any lambda
       ;; shape, a dotted list or a bare symbol included, and bind Any: the
@@ -410,10 +474,9 @@
                          (init-env env)
                          (vars '()))
                 (if (null? bindings)
-                    (infer-let-body (cdr rest)
-                                    (append (map (lambda (v) (cons v type:any)) vars)
-                                            env)
-                                    vars)
+                    (infer-body (cdr rest)
+                                (append (map (lambda (v) (cons v type:any)) vars)
+                                        (reassign (car rest) env)))
                     (let* ((b (car bindings))
                            (bound (filter symbol? (extract-params (car b)))))
                       (when (pair? (cdr b))
@@ -425,67 +488,45 @@
                                 init-env)
                             (append bound vars))))))))
 
-      ;; A let-bound variable holds every value a set! in the body assigns
-      ;; it, not only its init (HC-78). When the body has a set! of a bound
-      ;; variable, a first pass logs each set! value's type and its errors
-      ;; are dropped; the body is then checked with each such variable
-      ;; widened to the union of its init and set! types. Any stays Any, and
-      ;; a type still holding a signature's type variable, like cons's
+      ;; Notes a value that the set! form expr gives the variable of cell. Only
+      ;; a let variable has a site; the others are typed Any or by Pass 1.
+      (define (record-set! expr cell t)
+        (let ((site (and cell (hashtable-ref sites cell #f))))
+          (when site
+            (hashtable-set! targets expr site)
+            (add-types! site t)
+            (add-types! expr t))))
+
+      (define (add-types! key t)
+        (for-each
+         (lambda (m)
+           (let ((m (forget-return m))
+                 (known (hashtable-ref assigned key '())))
+             (unless (exists (lambda (u) (type=? u m)) known)
+               (hashtable-set! assigned key (cons m known))
+               (set! assigned-grew? #t))))
+         (type-members t)))
+
+      ;; A procedure's return type is the only one that can hold a variable's
+      ;; own type, as in (set! k (lambda () k)). It counts as Any here, or k's
+      ;; type would grow in every pass and the passes would never end.
+      (define (forget-return t)
+        (cond
+          ((type-fn? t) (make-type-fn (type-fn-params t) type:any))
+          ((type-fn-variadic? t)
+           (make-type-fn-variadic (type-fn-variadic-param t) type:any
+                                  (type-fn-variadic-min-arity t)))
+          (else t)))
+
+      ;; The union of an init's type and the types assigned. Any stays Any,
+      ;; and a type still holding a signature's type variable, like cons's
       ;; (Pair a b), widens to Any: a union with it would reject a list.
       ;; A #f among them survives as (U False Any), so a use is accepted
-      ;; only where a test has narrowed the #f away. The log is keyed by
-      ;; name, so a let or lambda drops the entries for names it binds.
-      (define (infer-let-body body env vars)
-        (if (not (exists (lambda (v) (sets? v body)) vars))
-            (infer-body body env)
-            (let ((saved-errors errors)
-                  (saved-log set-log))
-              (set! set-log '())
-              (infer-body body env)
-              (let ((log set-log))
-                (set! errors saved-errors)
-                (set! set-log saved-log)
-                (scoped-log vars
-                  (lambda () (infer-body body (widen-set-vars vars log env))))))))
-
-      ;; Runs thunk, then drops the set! entries it logged for vars.
-      (define (scoped-log vars thunk)
-        (let* ((before set-log)
-               (result (thunk)))
-          (when set-log
-            (set! set-log
-                  (let strip ((l set-log))
-                    (cond
-                      ((eq? l before) l)
-                      ((memq (caar l) vars) (strip (cdr l)))
-                      (else (cons (car l) (strip (cdr l))))))))
-          result))
-
-      (define (sets? var form)
-        (and (pair? form)
-             (not (eq? (car form) 'quote))
-             (or (and (eq? (car form) 'set!) (pair? (cdr form))
-                      (eq? (cadr form) var))
-                 (sets? var (car form))
-                 (sets? var (cdr form)))))
-
-      (define (widen-set-vars vars log env)
-        (fold-left
-         (lambda (acc v)
-           (let ((assigned (map cdr (filter (lambda (e) (eq? (car e) v)) log))))
-             (if (null? assigned)
-                 acc
-                 (cons (cons v (widen (env-lookup v env) assigned)) acc))))
-         env
-         vars))
-
+      ;; only where a test has narrowed the #f away.
       (define (widen t assigned)
-        (let ((members
-               (apply append
-                      (map (lambda (u)
-                             (if (type-union? u) (type-union-members u) (list u)))
-                           (cons t assigned)))))
+        (let ((members (append (type-members t) assigned)))
           (cond
+            ((null? assigned) t)
             ((not (exists (lambda (u) (or (type-any? u) (mentions-type-var? u)))
                           members))
              (simplify-union members))
@@ -516,11 +557,12 @@
         (let ((clauses (cdr expr)))
           (if (null? clauses)
               type:void
-              (let loop ((remaining clauses) (types '()))
+              ;; A clause runs only when the tests before it were #f
+              (let loop ((remaining clauses) (types '()) (env env))
                 (if (null? remaining)
                     (if (null? types)
                         type:void
-                        (simplify-union types))
+                        (join types))
                     (let ((clause (car remaining)))
                       (if (pair? clause)
                           (begin
@@ -529,39 +571,44 @@
                               (infer (car clause) env))
                             ;; Infer body exprs
                             (let ((body-type (if (pair? (cdr clause))
-                                                 (infer-body (cdr clause) env)
+                                                 (infer-body (cdr clause)
+                                                             (after (car clause) #t env))
                                                  type:void)))
-                              (loop (cdr remaining) (cons body-type types))))
-                          (loop (cdr remaining) types))))))))
+                              (loop (cdr remaining)
+                                    (cons body-type types)
+                                    (after (car clause) #f env))))
+                          (loop (cdr remaining) types env))))))))
 
       ;; ---------------------------------------------------------------
       ;; Do: (do ((var init step) ...) (test result ...) command ...)
       ;; Inits see the outer env. Steps, test, results and commands see
       ;; the loop variables, bound to Any because a step may rebind them.
+      ;; Commands and steps run when the test was #f, results when it was true.
       ;; ---------------------------------------------------------------
       (define (infer-do expr env)
         (let* ((rest (cdr expr))
                (specs (if (and (pair? rest) (list? (car rest))) (car rest) '()))
                (specs (filter pair? specs))
                (loop-env
-                (append (map (lambda (s) (cons (car s) type:any)) specs) env)))
+                (append (map (lambda (s) (cons (car s) type:any)) specs)
+                        (reassign rest env)))
+               (clause (if (and (pair? rest) (pair? (cdr rest))) (cadr rest) '()))
+               (commands (if (pair? clause) (cddr rest) '()))
+               (go-env (if (pair? clause) (after (car clause) #f loop-env) loop-env))
+               (step-env (reassign commands go-env)))
           (for-each (lambda (s)
                       (when (pair? (cdr s))
                         (infer (cadr s) env)
                         (when (pair? (cddr s))
-                          (infer (caddr s) loop-env))))
+                          (infer (caddr s) step-env))))
                     specs)
-          (if (and (pair? rest) (pair? (cdr rest)))
-              (let ((clause (cadr rest))
-                    (commands (cddr rest)))
-                (when (list? commands)
-                  (for-each (lambda (c) (infer c loop-env)) commands))
-                (if (pair? clause)
-                    (begin
-                      (infer (car clause) loop-env)
-                      (if (and (pair? (cdr clause)) (list? (cdr clause)))
-                          (infer-body (cdr clause) loop-env)
-                          type:any))
+          (when (list? commands)
+            (infer-body commands go-env))
+          (if (pair? clause)
+              (begin
+                (infer (car clause) loop-env)
+                (if (and (pair? (cdr clause)) (list? (cdr clause)))
+                    (infer-body (cdr clause) (after (car clause) #t loop-env))
                     type:any))
               type:any)))
 
@@ -717,16 +764,35 @@
       ;; Helpers
       ;; ---------------------------------------------------------------
 
-      ;; Infer type of a body (sequence of expressions), returning last type
+      ;; Infer type of a body (sequence of expressions), returning last type.
+      ;; A name the body defines hides an outer one throughout, and each
+      ;; expression sees the narrowing that the ones before it left.
       (define (infer-body exprs env)
-        (if (null? exprs)
-            type:void
-            (let loop ((remaining exprs))
-              (if (null? (cdr remaining))
-                  (infer (car remaining) env)
-                  (begin
-                    (infer (car remaining) env)
-                    (loop (cdr remaining)))))))
+        (let ((defines (body-defines exprs)))
+          (let loop ((remaining exprs)
+                     (env (append (map (lambda (name) (cons name type:any))
+                                       (map define-name defines))
+                                  (reassign defines env))))
+            (cond
+              ((null? remaining) type:void)
+              ((null? (cdr remaining)) (infer (car remaining) env))
+              (else
+               (infer (car remaining) env)
+               (loop (cdr remaining) (reassign (car remaining) env)))))))
+
+      ;; The define forms of a body, those spliced in by a begin included
+      (define (body-defines exprs)
+        (apply append
+               (map (lambda (e)
+                      (cond
+                        ((not (and (pair? e) (list? e))) '())
+                        ((eq? (car e) 'begin) (body-defines (cdr e)))
+                        ((and (eq? (car e) 'define) (pair? (cdr e))) (list e))
+                        (else '())))
+                    exprs)))
+
+      (define (define-name d)
+        (if (pair? (cadr d)) (caadr d) (cadr d)))
 
       ;; Number of formals before a rest formal
       (define (fixed-formal-count formals)
@@ -770,8 +836,14 @@
                     (loop (cdr remaining) env))))))
 
       (let ((top-env (build-top-env exprs)))
-        ;; Now infer each top-level expression
-        (for-each (lambda (expr) (infer expr top-env)) exprs))
+        ;; Now infer each top-level expression, again while a set! has added
+        ;; a type that an earlier use of its variable may not have seen. The last
+        ;; pass saw them all, so only its errors count.
+        (let loop ()
+          (set! errors '())
+          (set! assigned-grew? #f)
+          (for-each (lambda (expr) (infer expr top-env)) exprs)
+          (when assigned-grew? (loop))))
 
       ;; Return collected errors
       (reverse errors)))

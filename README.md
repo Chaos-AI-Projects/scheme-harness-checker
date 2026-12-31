@@ -35,6 +35,7 @@ Verifies that arguments passed to whitelisted functions satisfy known constraint
 - **Pass 1 — Constraint Inference** (`pass1-constraints.ss`): Infers parameter type constraints from usage with known operators (e.g., `(+ x 1)` implies x is Number)
 - **Pass 2 — Type Inference** (`type-infer.ss`): Forward type checking validates call sites for arity and type mismatches
 - Type system (`types.ss`) supports: Number, String, Bool, Char, Symbol, Void, Null, Any, Pair, List, Vector, Function (fixed/variadic), Union, Record, and type variables
+- A `let` variable holds the type of its init and of every value a `set!` gives it. A test narrows the variables in it: `x`, `(not x)`, `(null? x)`, `(pair? x)`, `(number? x)`, `(string? x)`, `(char? x)` and `(symbol? x)`, alone or under `and` and `or`, in `if`, `when`, `unless`, `cond`, `do`, `and` and `or`. After a `set!`, a narrowed variable may hold the new value too. The pass misses that `set!` in a procedure made before it, in another part of the same call, and in the caller of a procedure that holds it
 - Contradiction detection when a parameter is used as conflicting types
 - JSON Schema integration (`json-schema.ss` + `schema-registry.ss`) for loading tool type definitions via `--tool-schemas`
 - Standard library type signatures loaded from `data/type-signatures.scm`

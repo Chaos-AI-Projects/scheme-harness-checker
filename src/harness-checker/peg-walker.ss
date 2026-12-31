@@ -680,6 +680,9 @@
            ;; `(1 . `,x) reads as (1 quasiquote (unquote x)). Chez nests there,
            ;; and not in `(1 quasiquote ,x 3), but two passes nest in both (HC-146).
            ((eq? (car rest) 'quasiquote) (hole? rest))
+           ;; Chez runs x in `(1 quote ,x 3), but passes that recurse on the cdr
+           ;; take the tail (quote ,x 3) for quoted data (HC-147).
+           ((eq? (car rest) 'quote) (hole? rest))
            (else (or (unread-hole? (car rest)) (loop (cdr rest)))))))))
 
   ;; The unquoted expressions of a template that is not unread-template?.

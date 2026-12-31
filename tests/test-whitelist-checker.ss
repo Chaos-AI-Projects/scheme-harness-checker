@@ -471,13 +471,17 @@
    "`,@x" "`,@#(,x)" "`,@(quote ,x)" "`,@(1 . 2)" "(define (g) (list `,@#(,x)))"
    ;; HC-146: the symbol quasiquote after the head, where the tail may read as a nested template
    "`(1 quasiquote ,x 3)" "`(1 quasiquote ,x)" "`(1 . `,x)" "`(1 quasiquote 2 ,x)" "`(1 quasiquote (2 ,x) 3)"
-   "`(1 quasiquote ,@x 3)" "`(1 (a quasiquote ,x 3))" "`(1 . `(2 ,x))" "`(,x quasiquote ,x 3)"))
+   "`(1 quasiquote ,@x 3)" "`(1 (a quasiquote ,x 3))" "`(1 . `(2 ,x))" "`(,x quasiquote ,x 3)"
+   ;; HC-147: the symbol quote after the head, where the tail reads as quoted data
+   "`(1 quote ,x 3)" "`(1 quote ,x)" "`(1 . ',x)" "`(1 quote 2 ,x)" "`(1 quote (2 ,x) 3)"
+   "`(1 quote ,@x 3)" "`(1 (a quote ,x 3))" "`(1 . '(2 ,x))" "`(,x quote ,x 3)"))
 (for-each
  (lambda (source) (assert-equal (string-append "no unread code in a template: " source) #f (unread-template? source)))
  '("`#(a)" "`(,x #(a))" "(f '#(,x))" "`(,x (1 . 2))"
    "`,x" "`(,x)" "`(a ,x ,@x)" "`(1 (a ,x) () \"s\")" "`(1 (quote x) (if . 1) ,x)" "`(,x . ,x)" "`(1 . ,x)"
    "`(1 ,(if x `(2 ,x) (quote x)))"
-   "`(1 quasiquote 3)" "`(,x quasiquote 3)" "`(,x . `(2 3))" "`(1 quasiquote)"))
+   "`(1 quasiquote 3)" "`(,x quasiquote 3)" "`(,x . `(2 3))" "`(1 quasiquote)"
+   "`(1 quote 3)" "`(,x quote 3)" "`(,x . '(2 3))" "`(1 quote)" "`(1 '3 ,x)"))
 
 ;; Such a form with nothing dotted in it is still read by its grammar.
 (assert-equal "a well-formed cond in a macro form is walked as a cond"

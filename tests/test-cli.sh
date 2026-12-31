@@ -93,7 +93,7 @@ done
 # HC-134: a harness may allow quasiquote. The type passes raised on dotted data
 # in a template, and no pass sees the code outside a plain list.
 quasi=$(mktemp)
-{ cat data/minimal-safe.txt; printf 'lambda\nif\nlet\ncase\ndefine\nquasiquote\nunquote\nunquote-splicing\n'; } > "$quasi"
+{ cat data/minimal-safe.txt; printf 'lambda\nif\nlet\ncase\ndo\nbegin\nset!\nquote\ndefine\nquasiquote\nunquote\nunquote-splicing\n'; } > "$quasi"
 run_quasi() {
   out=$(timeout 30 scheme --libdirs "$libdirs" --program src/main.ss "tests/cli/$1.ss" "$quasi" data/type-signatures.scm 2>&1)
   rc=$?
@@ -107,9 +107,10 @@ for f in vector dotted-recursion quote-head root-splice root-splice-dotted; do
   check "quasiquote-$f is rejected when quasiquote is allowed" "$([ $rc = 1 ]; echo $?)"
   check "quasiquote-$f says why" "$(has 'quasiquote (unquote-outside-plain-list)')"
 done
-# HC-146: the passes took a tail that starts with the symbol quasiquote for a
-# nested template, so the call after it was not seen.
-for f in symbol-call symbol-case; do
+# HC-146, HC-147: the passes took a tail that starts with the symbol quasiquote
+# for a nested template and one that starts with quote for quoted data, so the
+# call or set! after it was not seen.
+for f in symbol-call symbol-case symbol-quote-set symbol-quote-do; do
   run_quasi quasiquote-$f
   check "quasiquote-$f is rejected" "$([ $rc = 1 ]; echo $?)"
   check "quasiquote-$f says why" "$(has 'quasiquote (unquote-outside-plain-list)')"

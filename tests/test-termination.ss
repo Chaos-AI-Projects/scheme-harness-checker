@@ -2771,6 +2771,58 @@
   (check-source-termination
     "(define p (case-lambda (() 0) ((x) x))) (parameterize ((p 1)) (define (len l) (if (null? l) 0 (+ 1 (len (cdr l))))) (len (list 1 2)))"))
 
+;; HC-144: the datums of a case clause are data. In Chez (d e ...) is a clause for
+;; the one datum d, so the clause itself may look like a call.
+(for-each
+  (lambda (clause)
+    (assert-no-violations (string-append "hc-144 case clause " clause ": accepted")
+      (check-source-termination
+        (string-append "(define (f x) (case x " clause " (else 2)))"))))
+  '("(((a . b)) 1)" "((a . b) 1)" "(((if)) 1)" "(((system \"x\")) 1)" "(((f x)) 1)" "(f x)"
+    "(((let loop ((i 0)) (loop i))) 1)" "(((do ((i 0)) (#f))) 1)" "(((x)) 1)"
+    "(((define (g) (g))) 1)"))
+(assert-no-violations "hc-144 a case in unquoted code: accepted"
+  (check-source-termination "(define (f x) `(1 ,(case x (((f x)) 1) (else 2)) . ,(case x (((f x)) 1) (else 2))))"))
+;; A datum is no base case and no guard.
+(assert-rejected "hc-144 a base case only in a datum: rejected"
+  "(define (f l) (case l (((if (null? l) 1 2)) (f (cdr l))) (else (f (cdr l)))))")
+(assert-rejected "hc-144 a call in an else clause: rejected"
+  "(define (f n) (case n ((0) 1) (else (f n))))")
+(assert-rejected "hc-144 a call in the key of a case: rejected"
+  "(define (f n) (case (f n) ((0) 1) (else 2)))")
+(assert-rejected "hc-144 a call in a case in the key of a case: rejected"
+  "(define (f n) (case (case 1 ((1) (f n))) ((0) 1) (else 2)))")
+(assert-rejected "hc-144 a call in a nested template: rejected"
+  "(define (f n) ``(1 ,(case 1 (,(f n) 1))))")
+;; '(e ...) as a clause is (quote e ...): the datum quote and a body that runs.
+(assert-rejected "hc-144 a call under the datum quote: rejected"
+  "(define (f n) (case n '(f n) (else 1)))")
+(let ((h "(define (h l) (letrec ((g (lambda (x) (if (null? x) 0 (g (cdr x)))))) (g l)))"))
+  (for-each
+    (lambda (body)
+      (assert-rejected (string-append "hc-144 a second g in " body ": rejected")
+        (string-append h "(define (k n) " body ")")))
+    '("(case n '(letrec ((g (lambda (x) (if (null? x) 0 (g x))))) (g n)) (else 1))"
+      "(case n '(let () (define (g x) (if (null? x) 0 (g x))) (g n)) (else 1))"
+      "(case (letrec ((g (lambda (x) (if (null? x) 0 (g x))))) (g n)) ((1) 1))")))
+(assert-equal "hc-144 a binder in a datum gives no helper a new name" '(g)
+  (map termination-violation-function
+       (check-source-alone "(define (k l) (letrec ((g (lambda (x) (g x)))) (case l (((letrec ((g 1)) 2)) (g l)) (else 1))))")))
+;; In a template case is a datum, so what follows it need not be clauses.
+(for-each
+  (lambda (template)
+    (assert-no-violations (string-append "hc-144 template " template ": accepted")
+      (check-source-termination (string-append "(define (f x) `" template ")"))))
+  '("(case)" "(case x of)" "((case) ,x)"))
+;; A report shows the clause as it was written, with and without a renamed name.
+(for-each
+  (lambda (prefix)
+    (let ((loop "(let loop ((i 0)) (case i ((a . b) 1) ('c 2) ((d) 3) (else (loop i))))"))
+      (assert-equal (string-append "hc-144 a report shows the datums as written: " prefix)
+        (read-all-expressions loop)
+        (map termination-violation-expr (check-source-alone (string-append prefix loop))))))
+  '("" "(define (cdr x) x) "))
+
 ;; ============================================================
 ;; Results
 ;; ============================================================

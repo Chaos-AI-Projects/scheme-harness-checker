@@ -1519,6 +1519,22 @@
              (make-type-fn-variadic type:number type:string 1)
              (make-type-fn-variadic type:number type:any 0))))
 
+;; HC-144: the datums of a case clause are data to Pass 1, and its bodies are code.
+(for-each
+  (lambda (clause)
+    (assert-no-errors (string-append "pass 1: case clause " clause " constrains nothing")
+      (get-constraint-errors
+        (check-source-types
+          (string-append "(define (f x) (case (string-length x) " clause " (else 2)))")))))
+  '("(((a . b)) 1)" "((a . b) 1)" "(((if)) 1)" "(((car x)) 1)" "(car x)"))
+(for-each
+  (lambda (body)
+    (assert-error-count (string-append "pass 1: " body " constrains x") 1
+      (get-constraint-errors
+        (check-source-types (string-append "(define (f x) (+ x 1) " body ")")))))
+  '("(case (string-length x) ((1) 2))" "(case 1 ((1) 2 (string-length x)))"
+    "(case 1 ((1) 2) (else (string-length x)))"))
+
 ;; ===================================================================
 ;; Summary
 ;; ===================================================================

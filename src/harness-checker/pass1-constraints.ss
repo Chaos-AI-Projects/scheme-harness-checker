@@ -197,6 +197,13 @@
                           (scan (cadr rest) active-params))
                          (else (values))))))
 
+                  ;; Case: the datums of a clause are data (HC-144)
+                  ((eq? head 'case)
+                   (scan (cadr expr) active-params)
+                   (for-each (lambda (clause)
+                               (for-each (lambda (e) (scan e active-params)) (cdr clause)))
+                             (cddr expr)))
+
                   ;; If, cond, when, unless, begin, and, or: scan sub-exprs
                   ((memq head '(if cond when unless begin and or set!))
                    (for-each (lambda (e) (scan e active-params)) (cdr expr)))

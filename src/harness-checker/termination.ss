@@ -3056,7 +3056,14 @@
              (count! (if (pair? (cadr e)) (car (cadr e)) (cadr e))))
             ((and (memq (car e) '(letrec letrec*)) (pair? (cdr e)) (list? (cadr e)))
              (for-each-sub (lambda (b) (when (pair? b) (count! (car b)))) (cadr e))))
-          (for-each-sub count-binders! e)))
+          ;; The datum quote in a case clause '(e ...) does not quote its body (HC-144).
+          ;; In a template, a list headed by case may have any shape.
+          (if (and (eq? (car e) 'case) (pair? (cdr e)))
+              (begin
+                (count-binders! (cadr e))
+                (for-each-sub (lambda (c) (when (pair? c) (for-each-sub count-binders! (cdr c))))
+                              (cddr e)))
+              (for-each-sub count-binders! e))))
 
       (define (node-name-like? name)
         (let ((str (symbol->string name)))
@@ -3359,6 +3366,50 @@
                            r top-env)
                 r)))))
 
+  ;; Quotes the datums of every case clause but else, so that every walker
+  ;; below skips them as it skips any quoted data: ((a b) e) becomes
+  ;; ((quote (a b)) e). They were read as code (HC-144). exprs has been renamed,
+  ;; so case is the keyword wherever it heads a form. Returns the program and a
+  ;; table from each quote form made here to the datums as written.
+  (define (quote-case-datums exprs)
+    (let ((datums (make-eq-hashtable)))
+      (define (quote-datums clause)
+        (let ((q (list 'quote (car clause))))
+          (hashtable-set! datums q (car clause))
+          (cons q (walk-all (cdr clause)))))
+      (define (walk e)
+        (cond
+          ((or (not (pair? e)) (eq? (car e) 'quote)) e)
+          ((eq? (car e) 'quasiquote) (cons 'quasiquote (walk-template (cdr e))))
+          ((eq? (car e) 'case)
+           (cons* 'case (walk (cadr e))
+                  (map (lambda (c)
+                         (if (eq? (car c) 'else) (walk-all c) (quote-datums c)))
+                       (cddr e))))
+          (else (walk-all e))))
+      (define (walk-all es)
+        (if (pair? es) (cons (walk (car es)) (walk-all (cdr es))) es))
+      ;; Only unquoted code is walked. A nested template is left as it is.
+      (define (walk-template q)
+        (cond
+          ((or (not (pair? q)) (eq? (car q) 'quasiquote)) q)
+          ((memq (car q) '(unquote unquote-splicing)) (cons (car q) (walk-all (cdr q))))
+          (else (cons (walk-template (car q)) (walk-template (cdr q))))))
+      (values (walk-all exprs) datums)))
+
+  ;; A violation reports the clauses as they were written.
+  (define (restore-case-datums v datums)
+    (define (restore e)
+      (cond
+        ((not (pair? e)) e)
+        ((hashtable-contains? datums e) (hashtable-ref datums e #f))
+        (else (cons (restore (car e)) (restore (cdr e))))))
+    (make-termination-violation
+      (termination-violation-kind v)
+      (termination-violation-function v)
+      (restore (termination-violation-expr v))
+      (termination-violation-reason v)))
+
   ;; ---------------------------------------------------------------
   ;; Main entry point
   ;; ---------------------------------------------------------------
@@ -3383,10 +3434,12 @@
            (list (make-termination-violation
                    'cyclic-datum #f #f
                    "source contains a cyclic datum (#n= label); descent on car, cdr and vector-ref assumes acyclic data"))
-           (let-values (((renamed top-env) (alpha-rename-definitions exprs)))
+           (let*-values (((renamed top-env) (alpha-rename-definitions exprs))
+                         ((quoted datums) (quote-case-datums renamed)))
              (append (duplicate-top-level-definitions exprs)
-                     (map (lambda (v) (restore-top-level-names v top-env))
-                          (check-termination-renamed renamed type-env param-types
+                     (map (lambda (v)
+                            (restore-top-level-names (restore-case-datums v datums) top-env))
+                          (check-termination-renamed quoted type-env param-types
                                                      max-definitions))))))))
 
   ;; Every descent rule assumes data is acyclic, because set-car!,

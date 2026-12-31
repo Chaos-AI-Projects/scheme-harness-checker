@@ -226,6 +226,12 @@ for f in and cond-else case-else; do
   check "misplaced-$f says why" "$(has 'cdr (misplaced-definition)')"
 done
 
+# HC-144: the datums of a case clause were read as code.
+for f in dotted dotted-alone like-if like-call like-loop; do
+  run tests/cli/case-datum-$f.ss
+  check "case-datum-$f is accepted" "$([ $rc = 0 ]; echo $?)"
+done
+
 echo
 echo "Results: $pass passed, $fail failed"
 [ "$fail" = 0 ]

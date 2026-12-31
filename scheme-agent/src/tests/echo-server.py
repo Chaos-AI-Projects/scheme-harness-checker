@@ -7,6 +7,8 @@ second port whose listen queue is full, so a connect to it hangs.
   /method   -> 201, body = the request method
   /ua       -> 201, body = the User-Agent request header
   /slow     -> waits 3 s, then 201
+  /held     -> waits 8 s, then 201
+  /held-seen -> 201 once a /held request has arrived
   /shutdown -> 200, then the server exits
 It also exits on its own after 120 s, so a crashed test cannot leak it.
 """
@@ -16,6 +18,9 @@ import socket
 import sys
 import threading
 import time
+
+
+held = threading.Event()
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -39,6 +44,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif self.path == "/slow":
             time.sleep(3)
             out = b"slow"
+        elif self.path == "/held":
+            held.set()
+            time.sleep(8)
+            out = b"held"
+        elif self.path == "/held-seen":
+            held.wait(30)
+            out = b"seen"
         elif self.path == "/shutdown":
             status, out = 200, b"bye"
             threading.Thread(target=self.server.shutdown, daemon=True).start()
@@ -49,7 +61,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(out)))
         self.send_header("Connection", "close")
         self.end_headers()
-        self.wfile.write(out)
+        try:
+            self.wfile.write(out)
+        except ConnectionError:
+            pass  # The client left before its reply, as the Ctrl-C tests do.
 
     do_GET = do_POST = do_PUT = do_DELETE = _reply
 

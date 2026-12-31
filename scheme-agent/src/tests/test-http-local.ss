@@ -59,6 +59,27 @@
       (close-port from-stderr)
       (if (eof-object? line) "" line))))
 
+;; Start http-child.ss on url, wait until the server has the request, send
+;; the child SIGINT, and return the seconds from the signal to its exit.
+;; seen-url answers only once the server is holding a request.
+(define (interrupted-child-seconds url seen-url)
+  (let-values (((to-stdin from-stdout from-stderr pid)
+                (open-process-ports
+                 (string-append "exec scheme --libdirs " tests-dir "/.. --program "
+                                tests-dir "/http-child.ss '" url "' 2>&1")
+                 (buffer-mode line)
+                 (make-transcoder (utf-8-codec)))))
+    (close-port to-stdin)
+    (http-get seen-url '())
+    (let ((t0 (current-time 'time-monotonic)))
+      (system (string-append "kill -INT " (number->string pid)))
+      ;; The pipe reaches its end when the child is gone.
+      (get-string-all from-stdout)
+      (close-port from-stdout)
+      (close-port from-stderr)
+      (let ((d (time-difference (current-time 'time-monotonic) t0)))
+        (+ (time-second d) (/ (time-nanosecond d) 1e9))))))
+
 ;; First output line of a shell command.
 (define (shell-line cmd)
   (let-values (((to-stdin from-stdout from-stderr pid)
@@ -180,6 +201,17 @@
   (assert-true "and the next request still works"
                (equal? (cdr (http-get (string-append base "/method") '())) "GET"))
 
+  (display "\nTest: a request that fails before its transfer starts is released\n")
+  ;; Chez reports a bad pointer given to libcurl as an exception as well, so
+  ;; the message must be the header's own.
+  (let ((msg (error-text (lambda ()
+                           (http-get (string-append base "/method")
+                                     '(("X-A" . "1") ("X-B" . 2)))))))
+    (assert-true (string-append "a header value that is not a string raises (" (or msg "") ")")
+                 (and msg (string-contains msg "is not a string"))))
+  (assert-true "and the next request still works"
+               (equal? (cdr (http-get (string-append base "/method") '())) "GET"))
+
   (display "\nTest: the header list is freed after each request\n")
   ;; 400 requests with 16 headers of 4 KiB leak about 26 MB if
   ;; curl_slist_free_all is skipped.
@@ -288,6 +320,7 @@
   (display "\nTest: timeouts\n")
   (assert-true "default whole-request timeout is 600 s" (eqv? (http-timeout) 600))
   (assert-true "default connect timeout is 10 s" (eqv? (http-connect-timeout) 10))
+  (assert-true "default wait between looks for a Ctrl-C is 200 ms" (eqv? (http-poll-ms) 200))
   (let ((msg (error-text (lambda ()
                            (parameterize ((http-timeout 1))
                              (http-get (string-append base "/slow") '()))))))
@@ -302,6 +335,47 @@
                  (and (string? msg) (string-contains msg "curl error 28")))
     (assert-true "and within 4 s, before the 8 s whole-request timeout"
                  (< secs 4)))
+
+  (display "\nTest: Ctrl-C ends a request in flight\n")
+  ;; /held answers after 8 s, as a model does that is still generating.
+  (let ((secs (interrupted-child-seconds (string-append base "/held")
+                                         (string-append base "/held-seen"))))
+    (assert-true (string-append "the process ends within 3 s of SIGINT ("
+                                (number->string secs) " s)")
+                 (< secs 3)))
+
+  (display "\nTest: a request that a Ctrl-C handler leaves by raising is released\n")
+  ;; The timer stands in for Ctrl-C: Chez runs both handlers at the same
+  ;; points, and the timer picks the point by a count of procedure calls.
+  ;; Some of these counts end while a reply is arriving. A handler run there,
+  ;; inside libcurl's call to write-callback, makes curl_multi_cleanup refuse
+  ;; the handle, and its sockets stay open.
+  (let ((url (string-append base "/echo"))
+        (body (make-string 300000 #\a))
+        (open-fds (lambda () (length (directory-list "/proc/self/fd"))))
+        (saved (timer-interrupt-handler)))
+    (http-post url '() body)
+    (timer-interrupt-handler (lambda () (raise 'stop)))
+    (let* ((before (open-fds))
+           (stopped
+            (let loop ((i 1) (stopped 0))
+              (if (> i 60)
+                  stopped
+                  (let ((r (guard (e ((eq? e 'stop) 'stop))
+                             (set-timer (* 25 i))
+                             (http-post url '() body))))
+                    (set-timer 0)
+                    (loop (+ i 1) (if (eq? r 'stop) (+ stopped 1) stopped))))))
+           (left (- (open-fds) before)))
+      (timer-interrupt-handler saved)
+      (assert-true (string-append "the handler ended all 60 requests ("
+                                  (number->string stopped) ")")
+                   (= stopped 60))
+      (assert-true (string-append "none left a descriptor open ("
+                                  (number->string left) ")")
+                   (= left 0))
+      (assert-true "and the next request still works"
+                   (equal? (cdr (http-post url '() body)) body))))
 
   (display "\nTest: scheme validation still runs first\n")
   (let ((msg (error-text (lambda () (http-get "file:///etc/passwd" '())))))

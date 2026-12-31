@@ -16,7 +16,8 @@
           http-put
           http-delete
           http-timeout
-          http-connect-timeout)
+          http-connect-timeout
+          http-poll-ms)
   (import (chezscheme))
 
   ;; libc gives us memcpy for the write callback. Wrapped in a define so it
@@ -60,6 +61,9 @@
   ;; command line used (-m 600, --connect-timeout 10).
   (define http-timeout (make-parameter 600))
   (define http-connect-timeout (make-parameter 10))
+  ;; Longest wait for the network, in milliseconds, before control is back
+  ;; in Scheme, where Chez acts on a Ctrl-C.
+  (define http-poll-ms (make-parameter 200))
 
   ;; --- Lazy libcurl binding ----------------------------------------------
   ;; foreign-procedure resolves its symbol when evaluated, so every libcurl
@@ -67,7 +71,14 @@
   (define curl-ready #f)
   (define curl-easy-init #f)
   (define curl-easy-cleanup #f)
-  (define curl-easy-perform #f)
+  (define curl-multi-init #f)
+  (define curl-multi-cleanup #f)
+  (define curl-multi-add-handle #f)
+  (define curl-multi-remove-handle #f)
+  (define curl-multi-perform #f)
+  (define curl-multi-poll #f)
+  (define curl-multi-info-read #f)
+  (define curl-multi-strerror #f)
   (define curl-easy-strerror #f)
   (define curl-setopt-long #f)
   (define curl-setopt-ptr #f)
@@ -154,7 +165,17 @@
       (load-libcurl!)
       (set! curl-easy-init (foreign-procedure "curl_easy_init" () uptr))
       (set! curl-easy-cleanup (foreign-procedure "curl_easy_cleanup" (uptr) void))
-      (set! curl-easy-perform (foreign-procedure "curl_easy_perform" (uptr) int))
+      (set! curl-multi-init (foreign-procedure "curl_multi_init" () uptr))
+      (set! curl-multi-cleanup (foreign-procedure "curl_multi_cleanup" (uptr) int))
+      (set! curl-multi-add-handle
+            (foreign-procedure "curl_multi_add_handle" (uptr uptr) int))
+      (set! curl-multi-remove-handle
+            (foreign-procedure "curl_multi_remove_handle" (uptr uptr) int))
+      (set! curl-multi-perform (foreign-procedure "curl_multi_perform" (uptr u8*) int))
+      (set! curl-multi-poll
+            (foreign-procedure "curl_multi_poll" (uptr uptr unsigned int uptr) int))
+      (set! curl-multi-info-read (foreign-procedure "curl_multi_info_read" (uptr u8*) uptr))
+      (set! curl-multi-strerror (foreign-procedure "curl_multi_strerror" (int) string))
       (set! curl-easy-strerror (foreign-procedure "curl_easy_strerror" (int) string))
       ;; curl_easy_setopt and curl_easy_getinfo are C varargs functions:
       ;; one binding per argument type, each with (__varargs_after 2).
@@ -230,8 +251,42 @@
                             (curl-easy-strerror rc))
              who)))
 
+  ;; The same for a CURLMcode, the result of a curl_multi call.
+  (define (check-multi-code who rc)
+    (unless (zero? rc)
+      (error 'run-curl
+             (string-append "curl multi error " (number->string rc) ": "
+                            (curl-multi-strerror rc))
+             who)))
+
+  ;; Run the transfer on handle to its end; raise if it failed. This stands
+  ;; in for curl_easy_perform, which returns only when the transfer ends.
+  ;; Chez acts on Ctrl-C only while Scheme code runs, so under that call a
+  ;; Ctrl-C waited for the reply. Here it is acted on between two polls.
+  ;;
+  ;; Interrupts are off inside curl_multi_perform because it calls
+  ;; write-callback. With them on, a Ctrl-C handler could escape through
+  ;; libcurl's own frames, and a collection could move the bytevector that
+  ;; libcurl is about to write its count into.
+  ;;
+  ;; Turning them on again is also what makes Chez act on a Ctrl-C that
+  ;; came during the poll. A loop of foreign calls alone does not: without
+  ;; it, the Ctrl-C still waits for the reply.
+  (define (perform-transfer url multi handle)
+    (check-multi-code url (curl-multi-add-handle multi handle))
+    (let ((count (make-bytevector 4)))
+      (let loop ()
+        (check-multi-code url (with-interrupts-disabled (curl-multi-perform multi count)))
+        (unless (zero? (bytevector-s32-native-ref count 0))
+          (check-multi-code url (curl-multi-poll multi 0 0 (http-poll-ms) 0))
+          (loop)))
+      ;; No transfer is running, so the one message is this transfer's
+      ;; CURLMSG_DONE. struct CURLMsg is an int, a pointer at offset 8, and
+      ;; at 16 a union that holds the CURLcode.
+      (check-code url (foreign-ref 'int (curl-multi-info-read multi count) 16))))
+
   ;; Perform one request on a fresh easy handle; return (status . body).
-  ;; The handle, header list and sink entry are released exactly once,
+  ;; The handles, header list and sink entry are released exactly once,
   ;; whatever happens. Not dynamic-wind: a guard with no matching clause
   ;; re-raises in the raiser's dynamic environment, which re-enters the
   ;; body and would run the exit thunk again, freeing twice.
@@ -239,6 +294,7 @@
     (validate-url-scheme url)
     (init-curl!)
     (let ((handle (curl-easy-init))
+          (multi 0)
           (slist 0)
           (id (begin (set! next-sink-id (+ next-sink-id 1)) next-sink-id)))
       (when (zero? handle)
@@ -248,7 +304,11 @@
           (hashtable-delete! sinks id)
           ;; curl_slist_free_all accepts NULL, the list when no header was added.
           (curl-slist-free-all slist)
-          (curl-easy-cleanup handle))
+          ;; Both multi calls refuse NULL, the value when curl_multi_init was
+          ;; not reached, and do nothing.
+          (curl-multi-remove-handle multi handle)
+          (curl-easy-cleanup handle)
+          (curl-multi-cleanup multi))
         (hashtable-set! sinks id port)
         (let ((result
                (guard (e (#t (release!) (raise e)))
@@ -282,7 +342,10 @@
               (check-code url (curl-setopt-ptr handle CURLOPT_WRITEFUNCTION
                                                (foreign-callable-entry-point write-callback)))
               (check-code url (curl-setopt-ptr handle CURLOPT_WRITEDATA id))
-              (check-code url (curl-easy-perform handle))
+              (set! multi (curl-multi-init))
+              (when (zero? multi)
+                (error 'run-curl "curl_multi_init returned NULL" url))
+              (perform-transfer url multi handle)
               ;; CURLINFO_RESPONSE_CODE writes a C long (64-bit on x86_64).
               (let ((buf (make-bytevector 8 0)))
                 (check-code url (curl-getinfo-bytes handle CURLINFO_RESPONSE_CODE buf))

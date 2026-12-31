@@ -279,7 +279,7 @@ python3 -m unittest discover -s scheme-agent/compare
 ## Libraries
 
 ### `(scheme-agent http)`
-HTTP client over libcurl through Chez's FFI, one easy handle per request. A failed transfer raises an error naming its CURLcode. `http-timeout` (600 s) and `http-connect-timeout` (10 s) are parameters.
+HTTP client over libcurl through Chez's FFI, one easy handle per request. A failed transfer raises an error naming its CURLcode. Ctrl-C is acted on during a transfer, within `http-poll-ms` (200 ms). `http-timeout` (600 s), `http-connect-timeout` (10 s) and `http-poll-ms` are parameters.
 
 - `(http-get url headers)` - GET request, returns `(status-code . parsed-body)`
 - `(http-post url headers body)` - POST request with string body

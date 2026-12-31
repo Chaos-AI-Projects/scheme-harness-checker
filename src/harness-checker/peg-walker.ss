@@ -677,6 +677,9 @@
            ;; `(1 . ,x) reads as (1 unquote x). Under a symbol that would be
            ;; a call with x in the wrong place, maybe a callback's.
            ((and (eq? (car rest) 'unquote) (= (length rest) 2)) (symbol? (car x)))
+           ;; `(1 . `,x) reads as (1 quasiquote (unquote x)). Chez nests there,
+           ;; and not in `(1 quasiquote ,x 3), but two passes nest in both (HC-146).
+           ((eq? (car rest) 'quasiquote) (hole? rest))
            (else (or (unread-hole? (car rest)) (loop (cdr rest)))))))))
 
   ;; The unquoted expressions of a template that is not unread-template?.

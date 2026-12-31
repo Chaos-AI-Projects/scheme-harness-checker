@@ -420,7 +420,8 @@
                         (list kw) violations)))
  '(define lambda let letrec letrec* let* case-lambda do let-values
    case guard parameterize set! quote begin if cond when unless and
-   or define-syntax syntax-case syntax-rules else =>))
+   or define-syntax syntax-case syntax-rules else =>
+   quasiquote unquote unquote-splicing))
 
 ;; HC-85: Chez syntax the walker does not know, bound and then called,
 ;; is a plain call. main.ss stops on the syntax only when it is unbound.
@@ -429,7 +430,55 @@
    (let ((violations (check-expressions (list (list 'lambda (list kw) (list kw 1))) '())))
      (assert-violations-empty (string-append "binding and calling " (symbol->string kw) " is accepted")
                               violations)))
- '(let*-values quasiquote define-record-type assert time datum prefix parent predicate fields _))
+ '(let*-values define-record-type assert time datum prefix parent predicate fields _))
+
+;; HC-134: the syntax pass does not read inside Chez syntax it has no meaning
+;; for, so the walker must report such a form without raising on what is in it.
+(assert-equal "a dotted pair in a template is walked, not raised on"
+              '(system - + quasiquote)
+              (collect-unbound (read-all-expressions "(define ops `((+ . 1) (- . system)))")))
+(for-each
+ (lambda (source)
+   (assert-equal (string-append "the walker reports " source)
+                 '(#t #t)
+                 (let ((unbound (collect-unbound
+                                 (read-all-expressions (string-append "(let-syntax () " source ")")))))
+                   (list (and (memq 'let-syntax unbound) #t)
+                         (and (memq 'system unbound) #t)))))
+ '("(f . system)" "(define . system)" "(begin 1 . system)" "(f (1 . (2 . system)))"
+   "(let* ((x 1) . system) 1)" "(let* ((x . system)) 1)"
+   "(let-values (((a) 1) . system) 1)" "(let-values (((a) 1 . system)) 1)"
+   "(parameterize ((p 1) . system) 1)" "(parameterize ((p . system)) 1)"
+   "(case 1 ((1) 2) . system)" "(case 1 ((1) . system))"
+   "(cond (1 2) . system)" "(cond (1 . system))" "(cond (else . system))"
+   "(guard (e (1 . system)) 1)" "(guard (e . system) 1)" "(guard ((e) (system)) 1)" "(guard system 1)"
+   "(do ((i 0)) (1 . system))" "(do ((i 0 . system)) (1))"
+   "(case-lambda ((a) . system))" "(case-lambda ((a) 1) . system)"))
+
+;; Chez runs every unquote in a template. The passes find the code only in a
+;; plain list, so anywhere else it is reported even with quasiquote allowed.
+(define (unread-template? source)
+  (exists (lambda (v) (eq? (wl-violation-context v) 'unquote-outside-plain-list))
+          (check-source source '(quasiquote unquote unquote-splicing list a x f assert))))
+(for-each
+ (lambda (source) (assert-equal (string-append "unread code in a template: " source) #t (unread-template? source)))
+ '("`#(,x)" "`#(a ,@x)" "`(a #(b (,x)))" "`#&,x" "`(a . #(,x))" "(define (g) (list `(#(,x))))"
+   "`(,x . 1)" "`(,@x . 1)" "`((,x) . 1)" "`(1 (2 . (,x . 3)))"
+   "`(quote ,x)" "`(() (quote ,x))" "`(1 (quote (2 ,x)))" "`(if ,x 1 2)" "`(1 (cond (,x 1)))"
+   "`((let ((x 1)) ,x) ())" "`(case-lambda (1 ,x) ())" "`(else ,x)" "`(let*-values () ,x)"
+   "`(define-record-type ,x)" "`(assert ,x)" "`(1 `(2 ,x))" "`(1 ,(f `(quote ,x)))"
+   "`(a . ,x)" "`(1 (a . ,x))" "`(1 unquote x x)" "`(1 (unquote x x))" "`(1 (unquote))" "`((quote ,x) . ,x)" "`(1 unquote-splicing x)"
+   "`,@x" "`,@#(,x)" "`,@(quote ,x)" "`,@(1 . 2)" "(define (g) (list `,@#(,x)))"))
+(for-each
+ (lambda (source) (assert-equal (string-append "no unread code in a template: " source) #f (unread-template? source)))
+ '("`#(a)" "`(,x #(a))" "(f '#(,x))" "`(,x (1 . 2))"
+   "`,x" "`(,x)" "`(a ,x ,@x)" "`(1 (a ,x) () \"s\")" "`(1 (quote x) (if . 1) ,x)" "`(,x . ,x)" "`(1 . ,x)"
+   "`(1 ,(if x `(2 ,x) (quote x)))"))
+
+;; Such a form with nothing dotted in it is still read by its grammar.
+(assert-equal "a well-formed cond in a macro form is walked as a cond"
+              '(system let-syntax)
+              (collect-unbound (read-all-expressions "(let-syntax () (cond (else (system))))")))
 
 ;; Only a symbol can be syntax; a violation id need not be one.
 (assert-equal "a number is not Chez syntax" #f (chez-syntax? 1))

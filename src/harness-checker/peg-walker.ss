@@ -12,10 +12,10 @@
 ;;   Pass 3+4: Set operations (pure Scheme, no PEG)
 
 (library (harness-checker peg-walker)
-  (export peg-collect peg-collect-unbound chez-syntax?)
+  (export peg-collect peg-collect-unbound chez-syntax? template-code)
   (import (rnrs)
           (only (chezscheme) top-level-syntax? top-level-bound?
-                scheme-environment)
+                scheme-environment box? unbox)
           (packrat-ext packrat))
 
   ;; ---------------------------------------------------------------
@@ -221,16 +221,28 @@
   ;; The grammar matches on the head alone. Chez has checked the shape of
   ;; a real keyword form, but once a program binds the keyword the form is
   ;; a call Chez reads as one, so dispatch would raise taking it apart
-  ;; (HC-79). Such a form is walked as the call it is.
+  ;; (HC-79). Such a form is walked as the call it is. So is a malformed
+  ;; form inside Chez syntax that the syntax pass does not read (HC-134).
   (define (destructurable? form-desc)
     (case (car form-desc)
       ((named-let) (bindings? (caddr form-desc) 2 2))
       ((let-form letrec-form) (bindings? (cadr form-desc) 2 2))
-      ((do-form) (bindings? (cadr form-desc) 2 3))
+      ((let*-form let-values-form parameterize-form) (undotted? (cadr form-desc)))
+      ((do-form) (and (bindings? (cadr form-desc) 2 3)
+                      (undotted? (caddr form-desc))))
       ((guard-form)
        (let ((clause (cadr form-desc)))
-         (and (list? clause) (pair? clause) (symbol? (car clause)))))
+         (and (pair? clause) (undotted? clause) (symbol? (car clause)))))
+      ((case-form) (undotted? (caddr form-desc)))
+      ((cond-form case-lambda-form) (undotted? (cadr form-desc)))
       (else #t)))
+
+  ;; Is neither x nor an element of x a list with a dotted tail? As in
+  ;; bindings?, a non-pair is no fault: dispatch passes over it.
+  (define (undotted? x)
+    (or (not (pair? x))
+        (and (list? x)
+             (for-all (lambda (e) (or (not (pair? e)) (list? e))) x))))
 
   ;; A non-pair stays as it was: dispatch already treats it as no bindings.
   (define (bindings? bindings min-length max-length)
@@ -252,7 +264,8 @@
   (define keywords
     '(define lambda let letrec letrec* let* case-lambda do let-values
       case guard parameterize set! quote begin if cond when unless and
-      or define-syntax syntax-case syntax-rules else =>))
+      or define-syntax syntax-case syntax-rules else =>
+      quasiquote unquote unquote-splicing))
 
   ;; Forms that reach a name or code outside the program: #%car reads as
   ;; ($primitive car), and import can bring in anything. No program needs one
@@ -301,19 +314,21 @@
 
   ;; Unbound identifiers only.
   (define (peg-collect-unbound exprs)
-    (let-values (((unbound early shadowed assigned misplaced) (peg-collect exprs '())))
+    (let-values (((unbound early shadowed assigned misplaced unread-templates) (peg-collect exprs '())))
       unbound))
 
-  ;; Main entry point. Returns five deduplicated lists: the unbound
+  ;; Main entry point. Returns six deduplicated lists: the unbound
   ;; identifiers, those used before the top-level definition that would bind
   ;; them, the keywords the program binds, the whitelisted names it
-  ;; assigns without binding them, and the names it defines outside a body.
+  ;; assigns without binding them, the names it defines outside a body, and
+  ;; quasiquote if a template has an unquote the passes do not read as code.
   (define (peg-collect exprs whitelist)
     (let ((unbound '())
           (early '())
           (shadowed '())
           (assigned '())
           (misplaced '())
+          (unread-templates '())
           ;; Names defined by the top-level forms after the one being walked,
           ;; and those of them a procedure in this form may refer to.
           (later '())
@@ -366,6 +381,13 @@
            (unless (memq expr env)
              (record-unbound! expr)))
           ((not (pair? expr)) (values))
+          ;; Data with a dotted tail, as in `(a . 1). No form is dotted, so
+          ;; its elements and its tail are walked for the names in them.
+          ((not (list? expr))
+           (let loop ((x expr))
+             (cond
+               ((pair? x) (walk (car x) env) (loop (cdr x)))
+               (else (walk x env)))))
           (else
            (let ((form-desc (classify-form expr)))
              (dispatch form-desc env)))))
@@ -581,6 +603,10 @@
                          rest)))
 
             ((generic)
+             (let ((elems (cadr form-desc)))
+               (when (and (eq? (car elems) 'quasiquote)
+                          (exists unread-template? (cdr elems)))
+                 (set! unread-templates (cons 'quasiquote unread-templates))))
              (for-each (lambda (e) (walk e env)) (cadr form-desc))))))
 
       ;; Walk a body, whose definitions are one mutually visible scope
@@ -623,7 +649,51 @@
 
       ;; Return the deduplicated lists
       (values (deduplicate unbound) (deduplicate early) (deduplicate shadowed)
-              (deduplicate assigned) (deduplicate misplaced))))
+              (deduplicate assigned) (deduplicate misplaced)
+              (deduplicate unread-templates))))
+
+  ;; Is template x one the passes would misread? At its root ,@y is data, since
+  ;; Chez splices only into a list, so an unquote inside y is still code.
+  (define (unread-template? x)
+    (or (and (pair? x) (eq? (car x) 'unquote-splicing))
+        (unread-hole? x)))
+
+  ;; Does template x have an unquote that a pass would not read as code? Chez
+  ;; runs every one, but this walker and termination analysis read a template
+  ;; as a call. That finds the code in a plain list and nowhere else: a vector,
+  ;; a box and a dotted list are data to them, and a list headed by syntax, as
+  ;; in `(quote ,(f)) or `(if (= n 0) 1 ,(f n)), is read by the meaning of its
+  ;; head (HC-134).
+  (define (unread-hole? x)
+    (cond
+      ((not (pair? x)) (hole? x))
+      ((not (list? x)) (hole? x))
+      ((and (memq (car x) '(unquote unquote-splicing)) (= (length x) 2)) #f)
+      ((or (memq (car x) keywords) (chez-syntax? (car x))) (hole? x))
+      (else
+       (let loop ((rest x))
+         (cond
+           ((null? rest) #f)
+           ;; `(1 . ,x) reads as (1 unquote x). Under a symbol that would be
+           ;; a call with x in the wrong place, maybe a callback's.
+           ((and (eq? (car rest) 'unquote) (= (length rest) 2)) (symbol? (car x)))
+           (else (or (unread-hole? (car rest)) (loop (cdr rest)))))))))
+
+  ;; The unquoted expressions of a template that is not unread-template?.
+  (define (template-code x)
+    (cond
+      ((not (pair? x)) '())
+      ((and (memq (car x) '(unquote unquote-splicing)) (list? x) (= (length x) 2))
+       (list (cadr x)))
+      (else (append (template-code (car x)) (template-code (cdr x))))))
+
+  ;; Does datum x have an unquote anywhere in it?
+  (define (hole? x)
+    (cond
+      ((pair? x) (or (hole? (car x)) (hole? (cdr x))))
+      ((vector? x) (exists hole? (vector->list x)))
+      ((box? x) (hole? (unbox x)))
+      (else (and (memq x '(unquote unquote-splicing)) #t))))
 
   ;; Remove duplicates from a list of symbols
   (define (deduplicate syms)

@@ -20,6 +20,7 @@
           param-constraint-name
           param-constraint-type)
   (import (rnrs)
+          (only (harness-checker peg-walker) template-code)
           (harness-checker types))
 
   ;; ---------------------------------------------------------------
@@ -107,6 +108,11 @@
 
                   ;; Quote: skip
                   ((eq? head 'quote) (values))
+
+                  ;; Quasiquote: data but for the unquoted code (HC-134)
+                  ((eq? head 'quasiquote)
+                   (for-each (lambda (e) (scan e active-params))
+                             (template-code (cdr expr))))
 
                   ;; Lambda/define: don't descend into nested lambdas
                   ;; (their parameters shadow ours)

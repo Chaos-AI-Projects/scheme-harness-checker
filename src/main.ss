@@ -98,10 +98,10 @@
            (signatures-path (if (> (length positional) 2) (caddr positional) #f))
            (source-str (read-source-file source-path))
            (exprs (read-or-report source-str))
-           ;; Runs first: the passes below assume well-formed forms (HC-71).
-           (syntax-errors (report-syntax-errors (check-syntax exprs)))
            (whitelist (load-whitelist whitelist-path))
-           (wl-violations (check-expressions exprs whitelist)))
+           ;; Runs first: the passes below assume well-formed forms (HC-71).
+           (unchecked (check-syntax-or-report exprs whitelist))
+           (wl-violations (reject-unchecked unchecked (check-expressions exprs whitelist))))
 
     ;; Report whitelist violations
     (unless (null? wl-violations)
@@ -119,12 +119,7 @@
     ;; The passes below take Chez syntax apart by its grammar, and the
     ;; syntax pass only checks what the whitelist allows. So stop on any
     ;; syntax the whitelist rejects or the program binds (HC-79, HC-85).
-    ;; import is exempt: the passes handle it, and stopping would hide
-    ;; their findings from every program that opens with one.
-    (when (exists (lambda (v)
-                    (let ((id (wl-violation-identifier v)))
-                      (and (chez-syntax? id) (not (eq? id 'import)))))
-                  wl-violations)
+    (when (exists syntax-wl-violation? wl-violations)
       (display (length wl-violations))
       (display " violation(s) total.") (newline)
       (exit 1))
@@ -257,8 +252,30 @@
               (display " violation(s) total.") (newline)
               (exit 1))))))))))
 
+;; Is v about Chez syntax? import is exempt: the passes handle it, and stopping
+;; would hide their findings from every program that opens with one.
+(define (syntax-wl-violation? v)
+  (let ((id (wl-violation-identifier v)))
+    (and (chez-syntax? id) (not (eq? id 'import)))))
+
+;; The whitelist violations, with one for a form the syntax pass left unchecked
+;; unless they already name some syntax. The whitelist pass reads a body as one
+;; scope, so a later define there can hide the syntax Chez met (HC-134). Only
+;; the first name is sure: a definition in an unchecked form is not in effect
+;; for the forms after it.
+(define (reject-unchecked unchecked wl-violations)
+  (if (or (null? unchecked) (exists syntax-wl-violation? wl-violations))
+      wl-violations
+      (cons (make-wl-violation (car unchecked) 'syntax-not-whitelisted) wl-violations)))
+
+;; The names of the syntax that left a form unchecked.
+(define (check-syntax-or-report exprs whitelist)
+  (let-values (((errors unchecked) (check-syntax exprs whitelist)))
+    (report-syntax-errors errors)
+    unchecked))
+
 ;; Report forms Chez's expander rejects and exit 1, since no other pass
-;; can walk them. Returns the empty list when there are none.
+;; can walk them.
 (define (report-syntax-errors errors)
   (unless (null? errors)
     (display "SYNTAX VIOLATIONS:") (newline)
@@ -274,8 +291,7 @@
      errors)
     (display (length errors))
     (display " violation(s) total.") (newline)
-    (exit 1))
-  errors)
+    (exit 1)))
 
 ;; Read the source, or report the reader's error and exit 1, since no
 ;; pass can run on a source that does not read (HC-91).

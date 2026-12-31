@@ -14,6 +14,14 @@ A TypeScript checker with the same role lives in `ts/`, for apps built on the Ve
 | Parameter Validation | Implemented |
 | Termination Analysis | Implemented |
 
+### Syntax Checking
+
+Runs first, and rejects a program that Chez's expander rejects, because the later passes assume well-formed forms. A malformed form is reported under `SYNTAX VIOLATIONS` and the checker stops there.
+
+- Each top-level form is expanded but never evaluated
+- The pass knows the grammar of the core forms and quasiquote. A top-level form that uses any other Chez syntax, such as `define-syntax` or `let*-values`, is not checked, and the program is rejected (HC-134). The whitelist pass names the syntax. If a later definition in the same body hides it from that pass, it is reported as `define-values (syntax-not-whitelisted)`
+- If your whitelist allows other Chez syntax, the syntax pass and the whitelist pass read it as a call. So data in it, such as the `()` in `syntax-rules`, is reported as invalid syntax
+
 ### Function Whitelist Checking
 
 Ensures every function call in the program uses only approved procedures. Uses a deny-by-default approach — any identifier not explicitly listed in the whitelist is flagged as a violation.
@@ -25,7 +33,8 @@ Ensures every function call in the program uses only approved procedures. Uses a
 - A top-level definition covers its own form and the forms after it, never an earlier one (HC-121). Chez evaluates a program form by form, so in `(system "ls") (define (system x) x)` the first form calls the real `system`. It is reported as `system (used-before-definition)`, and so is a use of a whitelisted name before the program redefines it. The body of an earlier procedure may still use a later name, unless Chez or the whitelist gives that name a meaning
 - A program may `set!` only a name it binds itself (HC-123). Chez refuses to assign its own names, but a name the harness supplies, such as `string-contains` or a tool, is an ordinary variable, and every pass reads it as the harness's procedure. So `(set! string-contains h)` is reported as `string-contains (assigned-not-defined)`, unless the program defines `string-contains` first. A definition inside a `begin` counts only within that `begin`
 - A definition may stand only at the top level, directly in a body, or in a `begin` there (HC-123). Chez expands `(and X)`, `(or X)` and an `else` clause to `X` itself, so `(and (define (cdr x) x))` rebinds `cdr` for the whole program. It is reported as `cdr (misplaced-definition)`
-- A program may not bind a keyword, or a form that reaches outside the program, such as `import`, `module` or `$primitive`
+- A program may not bind a keyword, quasiquote and unquote included, or a form that reaches outside the program, such as `import`, `module` or `$primitive`
+- If your whitelist allows quasiquote, an unquote may stand only in a plain list, as in `` `(1 ,(f)) `` or `` `(1 . ,(f)) `` (HC-134). Anywhere else Chez runs `(f)` but a pass may not see it, so it is reported as `quasiquote (unquote-outside-plain-list)`. That covers a vector, a box, a dotted list such as `` `(,(f) . 1) ``, an unquoted tail after a symbol such as `` `(a . ,(f)) ``, a nested quasiquote, a `,@` that is the whole template, and a list headed by syntax, such as `` `(quote ,(f)) `` or `` `(if a ,(f)) ``
 - Quoted forms correctly skipped
 
 ### Parameter Validation
@@ -177,6 +186,7 @@ harness-checker/
 ├── src/
 │   ├── main.ss                          # CLI entry point (orchestrates all 3 passes)
 │   └── harness-checker/
+│       ├── syntax-check.ss              # Malformed forms, checked before every pass
 │       ├── whitelist-checker.ss         # Pass 0: Function whitelist checking
 │       ├── peg-walker.ss               # PEG-based s-expression tree walker
 │       ├── types.ss                     # Type system definitions
@@ -194,6 +204,7 @@ harness-checker/
 │   └── type-signatures.scm             # Standard library type signatures
 ├── tests/
 │   ├── test-whitelist-checker.ss        # Whitelist checker tests
+│   ├── test-syntax-check.ss             # Malformed-form tests
 │   ├── test-type-checker.ss            # Type inference tests
 │   ├── test-json-schema.ss             # JSON Schema parser tests
 │   ├── test-termination.ss             # Termination analysis tests
@@ -216,6 +227,9 @@ cd tests
 
 # Whitelist checker tests
 scheme --libdirs ../src:<path-to-packrat-extended> --program test-whitelist-checker.ss
+
+# Syntax check tests
+scheme --libdirs ../src:<path-to-packrat-extended> --program test-syntax-check.ss
 
 # Type inference tests
 scheme --libdirs ../src:<path-to-packrat-extended> --program test-type-checker.ss

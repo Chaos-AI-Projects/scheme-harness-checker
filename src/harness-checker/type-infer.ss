@@ -16,6 +16,7 @@
           type-error-function
           type-error-position)
   (import (rnrs)
+          (only (harness-checker peg-walker) template-code)
           (harness-checker types))
 
   ;; ---------------------------------------------------------------
@@ -94,6 +95,11 @@
                 (if (pair? (cdr expr))
                     (infer-quoted (cadr expr))
                     type:any))
+
+               ;; Quasiquote: data but for the unquoted code (HC-134)
+               ((eq? head 'quasiquote)
+                (for-each (lambda (e) (infer e env)) (template-code (cdr expr)))
+                type:any)
 
                ;; Lambda
                ((eq? head 'lambda)

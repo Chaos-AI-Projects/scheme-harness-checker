@@ -80,6 +80,65 @@ for f in let-values-non-list let-values-no-bindings \
   check "$f is reported" "$(has 'VIOLATIONS:')"
 done
 
+# HC-134: the syntax pass read these valid forms as calls, and its "invalid
+# syntax" hid the name the whitelist rejects.
+for f in quasiquote-empty-list:quasiquote quasiquote-dotted:quasiquote \
+         syntax-rules-no-literals:define-syntax; do
+  run tests/cli/${f%:*}.ss
+  check "${f%:*} is rejected" "$([ $rc = 1 ]; echo $?)"
+  check "${f%:*} is not called a syntax error" "$([ "$(has 'SYNTAX VIOLATIONS:')" = 1 ]; echo $?)"
+  check "${f%:*} names ${f#*:}" "$(has "${f#*:} (unbound)")"
+done
+
+# HC-134: a harness may allow quasiquote. The type passes raised on dotted data
+# in a template, and no pass sees the code outside a plain list.
+quasi=$(mktemp)
+{ cat data/minimal-safe.txt; printf 'lambda\nif\ndefine\nquasiquote\nunquote\nunquote-splicing\n'; } > "$quasi"
+run_quasi() {
+  out=$(timeout 30 scheme --libdirs "$libdirs" --program src/main.ss "tests/cli/$1.ss" "$quasi" data/type-signatures.scm 2>&1)
+  rc=$?
+}
+for f in empty-list dotted binding-form-data; do
+  run_quasi quasiquote-$f
+  check "quasiquote-$f passes when quasiquote is allowed" "$([ $rc = 0 ]; echo $?)"
+done
+for f in vector dotted-recursion quote-head root-splice root-splice-dotted; do
+  run_quasi quasiquote-$f
+  check "quasiquote-$f is rejected when quasiquote is allowed" "$([ $rc = 1 ]; echo $?)"
+  check "quasiquote-$f says why" "$(has 'quasiquote (unquote-outside-plain-list)')"
+done
+run_quasi quasiquote-type-error
+check "a type error in unquoted code is reported" "$(has 'at: (string-length 5)')"
+check "a type error in an unquoted tail is reported" "$(has 'at: (string-append 6 "a")')"
+check "data in a template is not type checked" "$([ "$(has 'at: (string-length 7)')" = 1 ]; echo $?)"
+run_quasi quasiquote-constraint
+check "a constraint from unquoted code is reported" "$(has 'CONSTRAINT ERRORS:')"
+run_quasi quasiquote-list-recursion
+check "recursion in a plain list template reaches the termination pass" "$(has 'TERMINATION VIOLATIONS:')"
+
+# HC-134: whitelisted syntax is still checked for a malformed form inside it.
+printf 'assert\nlet*-values\n' >> "$quasi"
+run_quasi let-star-values-keyword
+check "a keyword rebound by whitelisted let*-values is rejected" "$([ $rc = 1 ]; echo $?)"
+run_quasi assert-malformed
+check "a malformed form inside whitelisted syntax is reported" "$(has 'SYNTAX VIOLATIONS:')"
+rm -f "$quasi"
+
+# HC-134: a later define in the same body hides the syntax from the whitelist
+# pass, but Chez has already read it as syntax, and so has the syntax pass. The
+# first two never stop, and the third raised in a later pass.
+for f in syntax-hidden-by-define:define-values syntax-hidden-in-named-let:define-values \
+         syntax-hidden-malformed:assert; do
+  run tests/cli/${f%:*}.ss
+  check "${f%:*} is rejected" "$([ $rc = 1 ]; echo $?)"
+  check "${f%:*} names ${f#*:}" "$(has "${f#*:} (syntax-not-whitelisted)")"
+  check "${f%:*} counts one violation" "$(echo "$out" | grep -qx '1 violation(s) total.'; echo $?)"
+done
+# The syntax pass drops the definition of assert, so it must not report assert.
+run tests/cli/syntax-own-name.ss
+check "syntax the whitelist pass names is reported once" "$(echo "$out" | grep -qx '1 violation(s) total.'; echo $?)"
+check "a program's own name for syntax is not reported" "$([ "$(has 'assert')" = 1 ]; echo $?)"
+
 # HC-85: a binding form other than let rebinding a keyword. let-values is
 # whitelisted, so this reaches the shadows check, not the early stop.
 for f in lsv-bind-let lsv-bind-lsv lv-bind-let; do

@@ -23,6 +23,7 @@
           read-all-expressions
           collect-unbound
           load-whitelist
+          make-wl-violation
           wl-violation-identifier
           wl-violation-context)
   (import (rnrs)
@@ -87,15 +88,17 @@
   ;; Check a list of expressions against a whitelist (list of allowed symbols).
   ;; Returns a list of violation records.
   ;; A keyword the program binds, a name it uses before its own definition of
-  ;; it, a whitelisted name it assigns without binding it, or a name it defines
-  ;; outside a body is a violation whatever the whitelist says.
+  ;; it, a whitelisted name it assigns without binding it, a name it defines
+  ;; outside a body, or an unquote outside a plain list is a violation whatever
+  ;; the whitelist says.
   (define (check-expressions exprs whitelist)
-    (let-values (((unbound early shadowed assigned misplaced) (peg-collect exprs whitelist)))
+    (let-values (((unbound early shadowed assigned misplaced unread-templates) (peg-collect exprs whitelist)))
       (append
        (map (lambda (id) (make-wl-violation id 'shadows-keyword)) shadowed)
        (map (lambda (id) (make-wl-violation id 'used-before-definition)) early)
        (map (lambda (id) (make-wl-violation id 'assigned-not-defined)) assigned)
        (map (lambda (id) (make-wl-violation id 'misplaced-definition)) misplaced)
+       (map (lambda (id) (make-wl-violation id 'unquote-outside-plain-list)) unread-templates)
        (filter (lambda (v) v)
                (map (lambda (id)
                       (if (memq id whitelist)

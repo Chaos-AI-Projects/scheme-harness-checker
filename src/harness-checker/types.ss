@@ -150,7 +150,8 @@
             (for-all type=? (type-fn-params a) (type-fn-params b))
             (type=? (type-fn-return a) (type-fn-return b))))
       ((and (type-fn-variadic? a) (type-fn-variadic? b))
-       (and (type=? (type-fn-variadic-param a) (type-fn-variadic-param b))
+       (and (= (type-fn-variadic-min-arity a) (type-fn-variadic-min-arity b))
+            (type=? (type-fn-variadic-param a) (type-fn-variadic-param b))
             (type=? (type-fn-variadic-return a) (type-fn-variadic-return b))))
       ((and (type-record? a) (type-record? b))
        (let ((fa (type-record-fields a))
@@ -238,9 +239,14 @@
       ((and (type-fn-variadic? a) (type-fn? b))
        (and (<= (type-fn-variadic-min-arity a) (length (type-fn-params b)))
             (or (for-all type-var? (type-fn-params b))
-                (and (for-all (lambda (p) (subtype? (type-fn-variadic-param a) p))
+                (and (for-all (lambda (p) (variadic-takes? a p))
                               (type-fn-params b))
                      (subtype? (type-fn-variadic-return a) (type-fn-return b))))))
+      ;; b may be called with as few arguments as its least count
+      ((and (type-fn-variadic? a) (type-fn-variadic? b))
+       (and (<= (type-fn-variadic-min-arity a) (type-fn-variadic-min-arity b))
+            (variadic-takes? a (type-fn-variadic-param b))
+            (subtype? (type-fn-variadic-return a) (type-fn-variadic-return b))))
       ;; Fixed-arity fn is subtype of fn (contravariant params, covariant return)
       ((and (type-fn? a) (type-fn? b))
        (or (for-all type-var? (type-fn-params b))  ;; target has type vars = accept
@@ -248,6 +254,12 @@
                 (for-all subtype? (type-fn-params b) (type-fn-params a))
                 (subtype? (type-fn-return a) (type-fn-return b)))))
       (else #f)))
+
+  ;; Whether variadic fn type `a` takes arguments of type `p`, a param of the
+  ;; expected type. Params are contravariant, but an Any there says nothing of
+  ;; what is passed, so (apply + lst) is accepted.
+  (define (variadic-takes? a p)
+    (or (type-any? p) (subtype? p (type-fn-variadic-param a))))
 
   ;; ---------------------------------------------------------------
   ;; Union simplification
@@ -291,7 +303,12 @@
                       (type->string (type-fn-return t)) ")"))
       ((type-fn-variadic? t)
        (string-append "(->* " (type->string (type-fn-variadic-param t))
-                      " " (type->string (type-fn-variadic-return t)) ")"))
+                      " " (type->string (type-fn-variadic-return t))
+                      (let ((least (type-fn-variadic-min-arity t)))
+                        (if (> least 0)
+                            (string-append ", " (number->string least) "+ arguments")
+                            ""))
+                      ")"))
       ((type-record? t)
        (let ((fields (type-record-fields t))
              (req (type-record-required t)))

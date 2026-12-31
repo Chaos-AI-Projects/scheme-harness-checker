@@ -81,8 +81,10 @@
 (define signatures (load-type-signatures "data/type-signatures.scm"))
 
 ;; Helper: run both passes and return (constraint-errors . type-errors)
-(define (check-source-types source)
-  (let* ((exprs (read-all-expressions source))
+;; under the shipped signatures, or under those and more of the user's own
+(define (check-source-types source . more)
+  (let* ((signatures (append more signatures))
+         (exprs (read-all-expressions source))
          (pass1-result (infer-param-constraints exprs signatures))
          (param-types (car pass1-result))
          (param-arities (cadr pass1-result))
@@ -1449,6 +1451,73 @@
 (assert-true "a variadic fn with min arity 2 is not a one-param fn"
   (not (subtype? (make-type-fn-variadic type:any type:any 2)
                  (make-type-fn (list type:any) type:any))))
+;; type=? ignored the least argument count, so a union kept only the first of
+;; two rest lambdas and the verdict followed the branch order (HC-137).
+(for-each
+ (lambda (source)
+   (assert-has-type-error (string-append "a rest lambda needing two stays in a union: " source)
+     'apply (get-type-errors (check-source-types source))))
+ '("(define (f c) (apply (if c (lambda (a . r) a) (lambda (a b . r) a)) (list 1)))"
+   "(define (f c) (apply (if c (lambda (a b . r) a) (lambda (a . r) a)) (list 1)))"
+   "(define (f c) (let ((g (lambda (a . r) a))) (when c (set! g (lambda (a b . r) a))) (apply g (list 1))))"))
+
+(assert-no-errors "two rest lambdas that both take one argument fit"
+  (get-type-errors
+   (check-source-types
+    "(define (f c) (apply (if c (lambda (a . r) a) (lambda r r)) (list 1)))")))
+
+;; The rest lambda of each source against a callback slot of the user's own
+;; signatures file (HC-137).
+(define (slot-errors slot callback)
+  (get-type-errors
+   (check-source-types (string-append "(define (f) (each " callback "))")
+                       (parse-type-signature `(each . (-> ,slot Any))))))
+
+(define (assert-fits slot callback)
+  (assert-no-errors (string-append callback " fits " (type->string (parse-type-sexpr slot)))
+    (slot-errors slot callback)))
+
+(define (assert-misfits slot callback)
+  (assert-has-type-error
+   (string-append callback " does not fit " (type->string (parse-type-sexpr slot)))
+   'each (slot-errors slot callback)))
+
+(assert-fits '(-> Number Any) "(lambda args (car args))")
+(assert-fits '(-> Number Any) "(lambda (x . r) 1)")
+(assert-fits '(-> String Number Any) "(lambda (x . r) 1)")
+(assert-fits '(-> String Number Any) "(lambda (x y . r) 1)")
+(assert-fits '(-> (List A) Any) "(lambda args (car args))")
+(assert-misfits '(-> Number Any) "(lambda (x y . r) 1)")
+(assert-misfits '(-> Number String) "(lambda args 1)")
+
+;; + takes numbers: it fits a slot that passes them or whose argument type is
+;; unknown, and no slot that may pass something else.
+(assert-fits '(-> Number Number Any) "+")
+(assert-fits '(-> Any Any) "+")
+(assert-misfits '(-> String Any) "+")
+(assert-misfits '(-> Number String Any) "+")
+(assert-misfits '(-> (U Number String) Any) "+")
+
+;; A slot that passes any number of arguments.
+(assert-fits '(->* Any Any) "(lambda args 1)")
+(assert-fits '(->* Number Any) "(lambda args (car args))")
+(assert-fits '(->* Any Any) "+")
+(assert-misfits '(->* Any Any) "(lambda (a . r) a)")
+(assert-misfits '(->* Any Any) "(lambda (a b . r) a)")
+(assert-misfits '(->* String Any) "+")
+(assert-misfits '(->* Any String) "(lambda args 1)")
+
+(assert-equal "a variadic type shows the arguments it needs"
+  '("(->* Any Any)" "(->* Any Any, 1+ arguments)")
+  (map (lambda (n) (type->string (make-type-fn-variadic type:any type:any n))) '(0 1)))
+
+(assert-equal "variadic types are equal when parameter, return and least count are"
+  '(#t #f #f #f)
+  (map (lambda (t) (type=? t (make-type-fn-variadic type:number type:any 1)))
+       (list (make-type-fn-variadic type:number type:any 1)
+             (make-type-fn-variadic type:string type:any 1)
+             (make-type-fn-variadic type:number type:string 1)
+             (make-type-fn-variadic type:number type:any 0))))
 
 ;; ===================================================================
 ;; Summary

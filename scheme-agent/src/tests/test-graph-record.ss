@@ -479,6 +479,19 @@
   (assert-equal "two programs that return one topic" (joined-programs? "'(staging port)" "'(port of staging)") #t)
   (assert-equal "two that print one" (joined-programs? "(display 'staging-port)" "(display 'port-staging)") #t)
   (assert-equal "two pages on one topic" (joined? "rest_api_call" (page "invoice\npaid") (page "paid the\ninvoice")) #t)
+  ;; Every shared word opens a line, so a search over the raw JSON finds none.
+  (assert-equal "two pages of lines" (joined? "rest_api_call" (page "hosts\ndb1\ndb2\ndb3\n") (page "db1\ndb2\ndb3\n")) #t)
+  (let ((run "(for-each (lambda (w) (newline) (display w)) '(staging billing payroll))"))
+    (assert-equal "one program run twice" (joined-programs? run run) #t))
+  (let* ((g (make-graph-store ":memory:"))
+         (config "# config\nstaging: 6543\nbilling: 7001\n")
+         (file (result! g "read_file" config))
+         (short (result! g "rest_api_call" (page config)))
+         (long (result! g "rest_api_call" (page (string-append config (make-string 1000 #\space))))))
+    (assert-equal "a user line joins a page as it does a file, even one that waits for its description"
+                  (parameterize ((graph-related-floor 2))
+                    (sort < (related g (graph-record-input! g "restart staging and billing"))))
+                  (list file short long)))
   (assert-equal "a page that came as something else is read whole"
                 (joined? "rest_api_call" "staging port" "42 staging port") #t)
   (assert-equal "the user's words are read whole, even about an error"

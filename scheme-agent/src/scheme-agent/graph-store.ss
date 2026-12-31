@@ -12,7 +12,8 @@
 ;; label a model sees is built from it (graph-node-label), so the user's
 ;; words, which are instructions, never look like a page a tool fetched.
 ;;
-;; Search reads only a node's description. A body of at most
+;; Search reads only a node's description, and where that is the JSON of a
+;; call or a result, the text without its escapes. A body of at most
 ;; graph-description-limit characters is its own description. A longer
 ;; body gets its first graph-description-limit characters as a stand-in
 ;; and is listed by graph-store-pending until the agent's model writes a
@@ -65,6 +66,7 @@
           graph-store-add-edge!
           graph-store-edge-weight
           graph-store-search
+          graph-words-sql
           graph-store-spread
           graph-store-set-groups!
           graph-store-summaries
@@ -103,7 +105,8 @@
           (scheme-agent sqlite)
           (scheme-agent fts)
           (scheme-agent louvain)
-          (scheme-agent util))
+          (scheme-agent util)
+          (only (chaos json) json-write))
 
   (define-record-type graph (fields path db))
   (define (graph-store? x) (graph? x))
@@ -157,38 +160,20 @@
       PRIMARY KEY (src, dst, kind),
       CHECK (src <> dst));"))
 
-  ;; Keeps node_fts in step with the node table.
-  (define triggers "
-    CREATE TRIGGER node_ai AFTER INSERT ON node BEGIN
-      INSERT INTO node_fts(rowid, description) VALUES (new.node_id, new.description);
-    END;
-    CREATE TRIGGER node_au AFTER UPDATE OF description ON node BEGIN
-      INSERT INTO node_fts(node_fts, rowid, description)
-        VALUES ('delete', old.node_id, old.description);
-      INSERT INTO node_fts(rowid, description) VALUES (new.node_id, new.description);
-    END;
-    CREATE TRIGGER node_ad AFTER DELETE ON node BEGIN
-      INSERT INTO node_fts(node_fts, rowid, description)
-        VALUES ('delete', old.node_id, old.description);
-    END;")
-
   ;; What hangs off those tables. split holds one row, the greatest node id
   ;; when the graph was last split into groups.
-  (define indexes (string-append "
+  (define indexes "
     CREATE INDEX edge_dst ON edge(dst);
     CREATE TABLE split (node_id INTEGER NOT NULL);
-    INSERT INTO split VALUES (0);" triggers "
-    PRAGMA user_version = 3;"))
+    INSERT INTO split VALUES (0);
+    PRAGMA user_version = 3;")
 
   (define schema
-    (string-append (tables "node" "edge")
-                   "CREATE VIRTUAL TABLE node_fts USING fts5(description,
-                      content='node', content_rowid='node_id');"
-                   indexes))
+    (string-append (tables "node" "edge") indexes))
 
   ;; Brings a graph file from before summaries to this schema. SQLite can
   ;; not alter a CHECK, so the tables are copied; dropping the old ones
-  ;; takes their triggers and index along, and node_fts finds node by name.
+  ;; takes their triggers and index along.
   (define upgrade
     (string-append (tables "node_new" "edge_new")
                    "INSERT INTO node_new (node_id, kind, body, description, pending, at)
@@ -233,7 +218,7 @@
     DELETE FROM sqlite_sequence WHERE name = 'node_new';
     INSERT INTO sqlite_sequence SELECT 'node_new', seq FROM sqlite_sequence WHERE name = 'node';
     DROP TABLE node;
-    ALTER TABLE node_new RENAME TO node;" triggers "
+    ALTER TABLE node_new RENAME TO node;
     CREATE TABLE procedure (
       node_id INTEGER PRIMARY KEY REFERENCES node(node_id),
       name    TEXT NOT NULL,
@@ -241,6 +226,51 @@
     CREATE INDEX procedure_name ON procedure(name);
     CREATE UNIQUE INDEX procedure_current ON procedure(name) WHERE current = 1;
     PRAGMA user_version = 7;"))
+
+  ;; SQL for the text of a node's description, its columns named with this
+  ;; prefix. A call, and what these two tools return, are JSON, where a line
+  ;; break is \n: read as it is, the index would hold a word that starts a
+  ;; line as nword. So each escape becomes a space, the backslash's own
+  ;; first, or its second half would start another. What the model wrote of a
+  ;; step is no part of its body, and an error is no JSON object.
+  (define (graph-words-sql prefix)
+    (define (col name) (string-append prefix name))
+    (string-append
+      "CASE WHEN substr(" (col "body") ", 1, length(" (col "description") ")) = " (col "description") "
+              AND (" (col "kind") " = 'tool_call' OR
+                   (" (col "source") " IN ('execute_scheme_code', 'rest_api_call')
+                    AND substr(" (col "body") ", 1, 1) = '{'))
+            THEN "
+      (fold-left (lambda (sql c) (string-append "replace(" sql ", '" (json-escape c) "', ' ')"))
+                 (col "description")
+                 (cons #\\ (map integer->char (iota 32))))
+      " ELSE " (col "description") " END"))
+
+  ;; c as json-write spells it inside a string.
+  (define (json-escape c)
+    (let ((s (call-with-string-output-port (lambda (p) (json-write (string c) p)))))
+      (substring s 1 (- (string-length s) 1))))
+
+  ;; The search index and the triggers that keep it in step with the node
+  ;; table. It keeps no copy of the text, so to take a description out it
+  ;; must be given again as it was put in. A file from before it held the
+  ;; descriptions as they are, escapes and all.
+  (define index-words
+    (let ((put (string-append "INSERT INTO node_fts(rowid, description) VALUES (new.node_id, "
+                              (graph-words-sql "new.") ");"))
+          (take (string-append "INSERT INTO node_fts(node_fts, rowid, description)
+                                  VALUES ('delete', old.node_id, " (graph-words-sql "old.") ");")))
+      (string-append "
+    DROP TABLE IF EXISTS node_fts;
+    DROP TRIGGER IF EXISTS node_ai;
+    DROP TRIGGER IF EXISTS node_au;
+    DROP TRIGGER IF EXISTS node_ad;
+    CREATE VIRTUAL TABLE node_fts USING fts5(description, content='');
+    INSERT INTO node_fts(rowid, description) SELECT node_id, " (graph-words-sql "") " FROM node;
+    CREATE TRIGGER node_ai AFTER INSERT ON node BEGIN " put " END;
+    CREATE TRIGGER node_au AFTER UPDATE OF description ON node BEGIN " take put " END;
+    CREATE TRIGGER node_ad AFTER DELETE ON node BEGIN " take " END;
+    PRAGMA user_version = 8;")))
 
   ;; What the edge between two steps recorded at these times weighs: 1 with
   ;; no gap, 0.5 at follows-half-gap, 0.18 at a day, 0.10 at 30 days. It
@@ -328,6 +358,9 @@
         (unless (table? db "procedure")
           (call-with-sqlite-transaction db
             (lambda () (sqlite-exec db add-procedures))))
+        (when (< (user-version db) 8)
+          (call-with-sqlite-transaction db
+            (lambda () (sqlite-exec db index-words))))
         (sqlite-exec db "PRAGMA foreign_keys = ON")
         (make-graph path db))))
 

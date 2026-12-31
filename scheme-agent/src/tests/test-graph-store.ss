@@ -494,13 +494,13 @@
   (assert-equal "and the next node follows the old one"
                 (and (graph-store-edge-weight g (graph-store-add-node! g "reply" "ok" t0) 1 "follows") #t)
                 #t)
-  (assert-equal "schema version 7"
+  (assert-equal "schema version 8"
                 (vector-ref (car (sqlite-query (graph-store-db g) "PRAGMA user_version" '())) 0)
-                7)
+                8)
   (sqlite-close (graph-store-db g)))
 (remove-db path)
 (let ((db (sqlite-open path)))
-  (sqlite-exec db "PRAGMA user_version = 8")
+  (sqlite-exec db "PRAGMA user_version = 9")
   (sqlite-close db))
 (let ((g (make-graph-store path)))
   (assert-equal "a file with a foreign user_version still gets the tables"
@@ -692,8 +692,8 @@
                  (lambda () (graph-store-add-edge! g 1 999 "related" 1.0)))
   (assert-equal "no step names a tool" (map (lambda (id) (graph-node-source (graph-store-get g id))) '(1 2 3))
                 '(#f #f #f))
-  (assert-equal "schema version 7"
-                (vector-ref (car (sqlite-query (graph-store-db g) "PRAGMA user_version" '())) 0) 7)
+  (assert-equal "schema version 8"
+                (vector-ref (car (sqlite-query (graph-store-db g) "PRAGMA user_version" '())) 0) 8)
   (sqlite-close (graph-store-db g)))
 (let ((g (make-graph-store path)))
   (assert-equal "reopening keeps the summaries" (all-summaries g) '((5 1 2 3)))
@@ -742,8 +742,8 @@
   (assert-equal "which left nothing" (graph-store-pass-waiting g) '())
   (assert-equal "and edges" (graph-store-edge-weight g 3 2 "result_of") 2.5)
   (assert-equal "and the wait for a description" (graph-store-pending g) '(3))
-  (assert-equal "schema version 7"
-                (vector-ref (car (sqlite-query (graph-store-db g) "PRAGMA user_version" '())) 0) 7)
+  (assert-equal "schema version 8"
+                (vector-ref (car (sqlite-query (graph-store-db g) "PRAGMA user_version" '())) 0) 8)
   (assert-equal "a new step takes a source"
                 (graph-node-source (graph-store-get g (graph-store-add-node! g "tool_result" "r" t0 "fetch")))
                 "fetch")
@@ -945,8 +945,8 @@
   (assert-equal "and the summary" (all-summaries g) '((5 1 2 3 4)))
   (assert-equal "and the groups" (groups-of g '(1 2 3 4)) '(5 5 5 5))
   (assert-equal "search still works" (map car (graph-store-search g "water" 5)) '(4 1))
-  (assert-equal "schema version 7"
-                (vector-ref (car (sqlite-query (graph-store-db g) "PRAGMA user_version" '())) 0) 7)
+  (assert-equal "schema version 8"
+                (vector-ref (car (sqlite-query (graph-store-db g) "PRAGMA user_version" '())) 0) 8)
   (assert-equal "the id of a deleted summary does not come back" (graph-store-add-node! g "note" "roses" t0) 7)
   (assert-equal "a new step is found" (map car (graph-store-search g "roses" 5)) '(7))
   (graph-store-set-description! g 7 "daisies")
@@ -1040,5 +1040,72 @@
     (assert-equal "and is grouped no other way" (graph-store-grouping-edges g) edges)
     (assert-equal "nor placed" (graph-store-place! g n) #f))
   (sqlite-close (graph-store-db g)))
+
+(display "\nTest 25: a search reads the text in a step's JSON, not its escapes\n")
+(define (found g word) (sort < (map car (graph-store-search g word 9))))
+(define printed "{\"result\":\"#<void>\",\"output\":\"hosts\\nstaging\\tbilling\\r\\u001bpayroll\\\\n\\\\\\nport\"}")
+(define (json-steps! g)
+  (graph-store-add-node! g "tool_result" printed t0 "execute_scheme_code")
+  (graph-store-add-node! g "tool_result" "{\"status\":200,\"body\":\"hosts\\nstaging\"}" t0 "rest_api_call")
+  (graph-store-add-node! g "tool_call" "write_file {\"text\":\"hosts\\nstaging\"}" t0 "write_file")
+  (graph-store-add-node! g "tool_result" "a C file: \"hosts\\nstaging\"" t0 "read_file")
+  (graph-store-add-node! g "tool_result" "Error: no file c:\\nstaging" t0 "rest_api_call"))
+(define (check-json-steps g)
+  (assert-equal "a word after a newline, in a result and in a call" (found g "staging") '(1 2 3))
+  (assert-equal "text that is no JSON is left as it is" (found g "nstaging") '(4 5))
+  (assert-equal "a word after a tab" (found g "billing") '(1))
+  (assert-equal "after a control character" (found g "payroll") '(1))
+  (assert-equal "after a backslash and a newline" (found g "port") '(1))
+  (assert-equal "a backslash before an n is no newline" (found g "n") '(1)))
+(let ((g (make-graph-store path)))
+  (json-steps! g)
+  (check-json-steps g)
+  (graph-store-set-description! g 2 "C:\\new hosts")
+  (assert-equal "a description the model wrote is left as it is" (list (found g "new") (found g "ew")) '((2) ()))
+  (assert-equal "and its JSON is no longer found" (found g "staging") '(1 3))
+  (let ((long (graph-store-add-node! g "tool_result"
+                (string-append "{\"output\":\"hosts\\ntulips" (make-string 1000 #\space) "\"}") t0 "execute_scheme_code")))
+    (assert-equal "the stand-in of a long one is read so too" (found g "tulips") (list long))
+    (graph-store-set-description! g long "a garden")
+    (assert-equal "until its description is written" (found g "tulips") '()))
+  (sqlite-close (graph-store-db g)))
+(remove-db path)
+
+(display "\nTest 26: a graph file whose index held the escapes is indexed again, once\n")
+(let ((g (make-graph-store path)))
+  (json-steps! g)
+  (graph-store-set-groups! g '((1 2 3)))
+  (graph-store-set-description! g 6 "index of hosts")
+  ;; As the build before left it.
+  (sqlite-exec (graph-store-db g) "
+    DROP TABLE node_fts; DROP TRIGGER node_ai; DROP TRIGGER node_au; DROP TRIGGER node_ad;
+    CREATE VIRTUAL TABLE node_fts USING fts5(description, content='node', content_rowid='node_id');
+    INSERT INTO node_fts(rowid, description) SELECT node_id, description FROM node;
+    CREATE TRIGGER node_ai AFTER INSERT ON node BEGIN
+      INSERT INTO node_fts(rowid, description) VALUES (new.node_id, new.description);
+    END;
+    CREATE TRIGGER node_au AFTER UPDATE OF description ON node BEGIN
+      INSERT INTO node_fts(node_fts, rowid, description) VALUES ('delete', old.node_id, old.description);
+      INSERT INTO node_fts(rowid, description) VALUES (new.node_id, new.description);
+    END;
+    CREATE TRIGGER node_ad AFTER DELETE ON node BEGIN
+      INSERT INTO node_fts(node_fts, rowid, description) VALUES ('delete', old.node_id, old.description);
+    END;
+    PRAGMA user_version = 7")
+  (assert-equal "the old index" (found g "staging") '())
+  (sqlite-close (graph-store-db g)))
+(let ((g (make-graph-store path)))
+  (check-json-steps g)
+  (assert-equal "a summary is still found" (found g "index") '(6))
+  (graph-store-set-groups! g '())
+  (assert-equal "and gone from the index when it goes" (found g "index") '())
+  (assert-equal "a new step is indexed the same way"
+                (begin (graph-store-add-node! g "tool_call" "f {\"a\":\"x\\ndaisy\"}" t0 "f") (found g "daisy")) '(7))
+  (sqlite-exec (graph-store-db g) "INSERT INTO node_fts(node_fts) VALUES ('delete-all')")
+  (sqlite-close (graph-store-db g)))
+(let ((g (make-graph-store path)))
+  (assert-equal "opened again, it is not" (found g "staging") '())
+  (sqlite-close (graph-store-db g)))
+(remove-db path)
 
 (test-exit)

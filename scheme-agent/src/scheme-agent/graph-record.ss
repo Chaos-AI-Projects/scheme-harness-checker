@@ -125,10 +125,15 @@
            (topic-text r)))))
 
   ;; A step's kind, source and description, and whether that is its body and
-  ;; not a text the model wrote. #f when there is no such step.
+  ;; not a text the model wrote. #f when there is no such step. A stand-in
+  ;; is JSON cut short, which json-read refuses, so it is read as the search
+  ;; reads it.
   (define (topic-row g id)
     (let ((rows (sqlite-query (graph-store-db g)
-                  "SELECT kind, source, description, description = body FROM node WHERE node_id = ?"
+                  (string-append "SELECT kind, source,
+                                    CASE WHEN pending = 1 THEN " (graph-words-sql "") " ELSE description END,
+                                    description = body
+                                  FROM node WHERE node_id = ?")
                   (list id))))
       (and (pair? rows) (car rows))))
 

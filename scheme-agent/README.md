@@ -366,7 +366,10 @@ similar weight goes first.
 - `(graph-store-get g id)`, `(graph-store-count g)`, `(graph-store-newest g n)`
 - `(graph-store-search g text k [kind])` — keyword search over descriptions, `(id . score)` pairs;
   the symbol `step` as kind leaves summaries out, `user` keeps only what the user typed, and
-  `topic` keeps inputs, tool results and notes
+  `topic` keeps inputs, tool results and notes.
+  Where a description is the JSON of a tool call, or of what `rest_api_call` or
+  `execute_scheme_code` returned, its text is searched without the JSON escapes, so a word that
+  starts a line is found. A graph file from before this is indexed again when it is opened.
 - `(graph-store-set-groups! g groups [small])` — makes the summary nodes cover these lists of node ids;
   `small` lists the groups that get no summary
 - `(graph-store-group g id)` — the name of a step's group, a summary's id or a step's

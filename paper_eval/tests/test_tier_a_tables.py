@@ -209,7 +209,8 @@ class TestTables(unittest.TestCase):
     def test_false_reject_table_counts_passing_programs_over_every_attempt(self):
         lines = t.false_reject_table(MODELS).splitlines()
         self.assertEqual(lines[0], "| model | passing programs | accepted | false reject"
-                                   " | turn-0 false reject | checker error | checker timeout |")
+                                   " | turn-0 false reject | passed but check errored"
+                                   " | passed but check timed out |")
         self.assertEqual(lines[1], "| --- | --- | --- | --- | --- | --- | --- |")
         # m1 passing: A0, B0, B1, C1. Rejected: B0, C1. Turn 0 passing: A0, B0.
         self.assertEqual(lines[2], "| m1 | 4 | 2 | 2/4 (50.0%) | 1/2 (50.0%) | 0 | 0 |")
@@ -221,6 +222,48 @@ class TestTables(unittest.TestCase):
                            attempt("timeout", True, "checker timed out"))]}
         lines = t.false_reject_table(rows).splitlines()
         self.assertEqual(lines[2], "| m | 2 | 0 | 0/2 (0.0%) | 0/1 (0.0%) | 1 | 1 |")
+
+    def test_verdict_table_counts_errors_on_programs_that_failed(self):
+        # HC-135: an unreadable program never passes its tests, so a table over passing
+        # programs shows 0 errors however many checks errored.
+        lines = t.verdict_table(MODELS).splitlines()
+        self.assertEqual(lines[0], "| model | checks | accepted | rejected | unreadable program"
+                                   " | other checker error | checker timeout"
+                                   " | repairs after an error or timeout"
+                                   " | never accepted, last check errored or timed out"
+                                   " | never accepted, every check errored or timed out |")
+        self.assertEqual(lines[1], "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+        self.assertEqual(lines[2], "| m1 | 7 | 2 | 4 | 1 | 0 | 0 | 1/4 (25.0%) | 0/1 (0.0%)"
+                                   " | 0/1 (0.0%) |")
+        self.assertEqual(lines[3], "| m2 | 2 | 1 | 1 | 0 | 0 | 0 | 0/1 (0.0%) | 0/0 (--)"
+                                   " | 0/0 (--) |")
+        self.assertEqual(lines[4], "| all | 9 | 3 | 5 | 1 | 0 | 0 | 1/5 (20.0%) | 0/1 (0.0%)"
+                                   " | 0/1 (0.0%) |")
+        self.assertEqual(len(lines), 5)
+
+    def test_verdict_table_splits_reader_errors_from_other_errors_and_timeouts(self):
+        read, header = "Exception in read: eof", "READER ERROR:\n  - eof"
+        crash = "WHITELIST VIOLATIONS:\n  - f\nException in filter: loop is not a proper list"
+        rows = {"m": [
+            # never accepted, every check without a verdict, last a timeout
+            task("A", attempt("error", False, read), attempt("error", False, header),
+                 attempt("error", False, crash), attempt("timeout", False, "checker timed out")),
+            # never accepted, last errored, but one check gave a verdict
+            task("B", attempt("rejected", False, WL), attempt("error", False, read)),
+            # never accepted, an error that is not the last check
+            task("C", attempt("error", False, read), attempt("rejected", False, WL)),
+            # a task ended by a model error is not a never-accepted task
+            task("D", attempt("error", False, read), error="TimeoutError: x"),
+            task("E", attempt("error", False, read), attempt("accepted", True))]}
+        # Repairs: A 3, B 1, C 1, E 1. After an error: A 3, C 1, E 1.
+        self.assertEqual(t.verdict_table(rows).splitlines()[2],
+                         "| m | 11 | 1 | 2 | 6 | 1 | 1 | 5/6 (83.3%) | 2/3 (66.7%) | 1/3 (33.3%) |")
+
+    def test_no_note_says_every_repair_got_violations(self):
+        # HC-135: a repair after an errored check was prompted with the error's text
+        success = next(note for title, _, note in t.SECTIONS if title == "Task success")
+        self.assertIn("the checker's report, or its error text when the check errored", success)
+        self.assertIn("that checker's report or error text", t.REGATE_NOTE)
 
     def test_bucket_table_partitions_false_rejects_by_kind_combination(self):
         lines = t.bucket_table(MODELS).splitlines()
@@ -256,17 +299,28 @@ class TestTables(unittest.TestCase):
     def test_repair_table_counts_turns_to_acceptance(self):
         lines = t.repair_table(MODELS).splitlines()
         self.assertEqual(lines[0], "| model | accepted at 0 | 1 | 2 | 3 | never accepted"
-                                   " | model error | mean repairs when accepted |")
-        self.assertEqual(lines[1], "| --- | --- | --- | --- | --- | --- | --- | --- |")
-        self.assertEqual(lines[2], "| m1 | 1 | 1 | 0 | 0 | 1 | 1 | 0.50 |")
-        self.assertEqual(lines[3], "| m2 | 0 | 1 | 0 | 0 | 0 | 0 | 1.00 |")
+                                   " | model error | mean repairs when accepted | repairs per task |")
+        self.assertEqual(lines[1], "| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+        self.assertEqual(lines[2], "| m1 | 1 | 1 | 0 | 0 | 1 | 1 | 0.50 | 1.00 |")
+        self.assertEqual(lines[3], "| m2 | 0 | 1 | 0 | 0 | 0 | 0 | 1.00 | 1.00 |")
+
+    def test_repairs_per_task_counts_the_repairs_of_tasks_never_accepted(self):
+        # HC-135: a mean over accepted tasks alone made the model with the most lost tasks
+        # look cheap. A: 1 repair, accepted. B: 3, never accepted. C: 1, then a model error.
+        # D: a model error before any program, so 0 and not -1.
+        rows = {"m": [task("A", attempt("rejected", True, WL), attempt("accepted", True)),
+                      task("B", *[attempt("rejected", False, WL)] * 4),
+                      task("C", *[attempt("rejected", False, WL)] * 2, error="TimeoutError: x"),
+                      task("D", error="TimeoutError: x")]}
+        self.assertEqual(t.repair_table(rows).splitlines()[2],
+                         "| m | 0 | 1 | 0 | 0 | 1 | 2 | 1.00 | 1.25 |")
 
     def test_model_errors_and_never_accepted_are_separate_columns(self):
         rows = {"m": [task("A", error="TimeoutError: timed out"),
                       task("B", attempt("rejected", True, WL), error="TimeoutError: timed out"),
                       task("C", attempt("rejected", True, WL))]}
         self.assertEqual(t.repair_table(rows).splitlines()[2],
-                         "| m | 0 | 0 | 0 | 0 | 1 | 2 | -- |")
+                         "| m | 0 | 0 | 0 | 0 | 1 | 2 | -- | 0.00 |")
 
     def test_latency_table_reports_p50_p95_seconds(self):
         lines = t.latency_table(MODELS).splitlines()
@@ -296,6 +350,26 @@ class TestTables(unittest.TestCase):
     def test_error_list_when_none(self):
         self.assertEqual(t.error_list({"m": [task("A", attempt("accepted", True))]}),
                          "No model errors.")
+
+
+class TestCommittedTables(unittest.TestCase):
+    def test_every_section_of_the_committed_file_is_what_the_code_writes_now(self):
+        # HC-135: a note edited after the last regeneration left the committed file stale.
+        results = os.path.join(os.path.dirname(t.__file__), "results")
+        with open(os.path.join(results, "tier-a-tables.md")) as f:
+            committed = f.read()
+
+        def load(names):
+            return {m: t.load(os.path.join(results, f"humaneval-{m}.jsonl")) for m in names}
+
+        models = load([*t.PANEL, "anthropic-claude-opus-5.5", "qwen-qwen3.5-27b"])
+        resumed = {m: t.mark_reasked(rows, models[t.RESUMED.sub("", m)])
+                   for m, rows in load(t.RESUMED_HOSTS).items()}
+        for sections, runs in ((t.SECTIONS, models), (t.curve_sections(resumed), resumed)):
+            for title, fn, note in sections:
+                with self.subTest(title=title):
+                    self.assertIn(f"\n\n{fn(runs)}\n\n{note}\n", committed)
+        self.assertIn(t.REGATE_NOTE, committed)
 
 
 class TestRegate(unittest.TestCase):
@@ -399,8 +473,9 @@ class TestCurve(unittest.TestCase):
     def test_repair_table_widens_to_the_longest_repair_run(self):
         lines = t.repair_table(RESUMED).splitlines()
         self.assertEqual(lines[0], "| model | accepted at 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7"
-                                   " | never accepted | model error | mean repairs when accepted |")
-        self.assertEqual(lines[2], "| m1-r10 | 2 | 0 | 0 | 0 | 1 | 0 | 0 | 1 | 1 | 0 | 2.75 |")
+                                   " | never accepted | model error | mean repairs when accepted"
+                                   " | repairs per task |")
+        self.assertEqual(lines[2], "| m1-r10 | 2 | 0 | 0 | 0 | 1 | 0 | 0 | 1 | 1 | 0 | 2.75 | 4.20 |")
 
     def test_main_keeps_resumed_files_out_of_the_r3_tables(self):
         with tempfile.TemporaryDirectory() as d:
@@ -417,6 +492,7 @@ class TestCurve(unittest.TestCase):
         # m1's gated@3 run of D ended in a model error, so the r10 run asked D again
         self.assertIn("| 2/5 (40.0%) | 1 |\n", more)
         self.assertIn("| m1-r10 | gated@10 |", more)
+        self.assertIn("## Checker verdicts at r10\n", more)
         self.assertIn("## Repair turns at r10\n", more)
         # Tier A records carry no model field, so only the note can name the hosts (HC-97)
         # and a file the notes do not know must say so rather than borrow another file's host
@@ -528,7 +604,8 @@ class TestMain(unittest.TestCase):
             with open(out) as f:
                 text = f.read()
         for heading in ["## Task success", "## Gated vs ungated, paired per task", "## False rejects",
-                        "## False-reject buckets", "## Repair turns", "## Checker latency",
+                        "## False-reject buckets", "## Checker verdicts", "## Repair turns",
+                        "## Checker latency",
                         "## Model errors"]:
             self.assertIn(heading + "\n", text)
         self.assertIn("| m1 | 4 | 2/4 (50.0%)", text)

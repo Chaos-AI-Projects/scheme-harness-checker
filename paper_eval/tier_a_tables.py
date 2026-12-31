@@ -8,8 +8,9 @@ accepted and passing, since a run stops at the first accept. A model error
 fails the task. The ungated-to-gated gap is paired per task, so it gets an
 exact McNemar test and an Agresti-Min 95% interval. A false reject is a
 program the gate rejected that passed its tests, counted over every
-attempt. A checker error or timeout is not a rejection and has its own
-column. The plan is plans/hc-50-checker-paper-eval.md in the overlord vault.
+attempt. A checker error or timeout is not a rejection. The checker verdicts
+table counts them over every check, because a program Chez cannot read never
+passes its tests (HC-135). The plan is plans/hc-50-checker-paper-eval.md in the overlord vault.
 """
 
 from __future__ import annotations
@@ -27,6 +28,8 @@ from paper_eval.tables import _row, pooled_note, rate, superseded, unfinished
 KINDS = {"WHITELIST VIOLATIONS": "allowlist", "TERMINATION VIOLATIONS": "termination",
          "TYPE ERRORS": "type", "CONSTRAINT ERRORS": "constraint"}
 REGATE = "regate-final.tsv"
+# How a report starts when Chez could not read the program: before and after HC-91.
+UNREADABLE = ("Exception in read:", "READER ERROR:")
 HEADER = re.compile(r"^([A-Z][A-Z ]+):", re.M)
 Z95 = 1.96
 CURVE = (3, 5, 10)
@@ -59,6 +62,7 @@ def outcome(record: dict) -> dict:
             "gated0": bool(first.get("accepted") and first.get("passed")),
             "gated3": accepted and bool(last.get("passed")),
             "repairs": len(attempts) - 1 if accepted else None,
+            "repairs_spent": max(len(attempts) - 1, 0),
             "error": record.get("error")}
 
 
@@ -142,7 +146,8 @@ def gap_table(models: dict[str, list[dict]]) -> str:
 
 def false_reject_table(models: dict[str, list[dict]]) -> str:
     lines = [_row(["model", "passing programs", "accepted", "false reject",
-                   "turn-0 false reject", "checker error", "checker timeout"]),
+                   "turn-0 false reject", "passed but check errored",
+                   "passed but check timed out"]),
              _row(["---"] * 7)]
     for label, records in _labelled(models):
         passing = [a for a in _attempts(records) if a.get("passed")]
@@ -173,14 +178,42 @@ def bucket_table(models: dict[str, list[dict]]) -> str:
     return "\n".join(lines)
 
 
+def _no_verdict(attempt: dict) -> bool:
+    return attempt.get("check_status") in ("error", "timeout")
+
+
+def verdict_table(models: dict[str, list[dict]]) -> str:
+    """Every check by how it ended, and the repairs and tasks that a failed check cost."""
+    lines = [_row(["model", "checks", "accepted", "rejected", "unreadable program",
+                   "other checker error", "checker timeout", "repairs after an error or timeout",
+                   "never accepted, last check errored or timed out",
+                   "never accepted, every check errored or timed out"]),
+             _row(["---"] * 10)]
+    for label, records in _labelled(models):
+        checks = _attempts(records)
+        count = {s: sum(a.get("check_status") == s for a in checks)
+                 for s in ("accepted", "rejected", "error", "timeout")}
+        unreadable = sum(a.get("check_status") == "error"
+                         and (a.get("violations") or "").startswith(UNREADABLE) for a in checks)
+        repaired = [a for r in records for a in (r.get("attempts") or [])[:-1]]
+        lost = [r["attempts"] for r in records if r.get("attempts")
+                and r.get("error") is None and not r["attempts"][-1].get("accepted")]
+        lines.append(_row([label, f"{len(checks):,}", f"{count['accepted']:,}",
+                           f"{count['rejected']:,}", unreadable, count["error"] - unreadable,
+                           count["timeout"], rate(sum(map(_no_verdict, repaired)), len(repaired)),
+                           rate(sum(_no_verdict(a[-1]) for a in lost), len(lost)),
+                           rate(sum(all(map(_no_verdict, a)) for a in lost), len(lost))]))
+    return "\n".join(lines)
+
+
 def repair_table(models: dict[str, list[dict]]) -> str:
     """Turns to the first accept, one column per repair count up to the longest seen."""
     labelled = _labelled(models)
     top = max([3] + [o["repairs"] for _, records in labelled for o in map(outcome, records)
                      if o["repairs"] is not None])
     lines = [_row(["model", "accepted at 0", *range(1, top + 1), "never accepted",
-                   "model error", "mean repairs when accepted"]),
-             _row(["---"] * (top + 5))]
+                   "model error", "mean repairs when accepted", "repairs per task"]),
+             _row(["---"] * (top + 6))]
     for label, records in labelled:
         outs = [outcome(r) for r in records]
         turns = [o["repairs"] for o in outs if o["repairs"] is not None]
@@ -188,7 +221,9 @@ def repair_table(models: dict[str, list[dict]]) -> str:
         errors = sum(o["error"] is not None for o in unaccepted)
         mean = f"{sum(turns) / len(turns):.2f}" if turns else "--"
         lines.append(_row([label, *(turns.count(k) for k in range(top + 1)),
-                           len(unaccepted) - errors, errors, mean]))
+                           len(unaccepted) - errors, errors, mean,
+                           f"{sum(o['repairs_spent'] for o in outs) / len(outs):.2f}"
+                           if outs else "--"]))
     return "\n".join(lines)
 
 
@@ -270,16 +305,29 @@ def regate_table(rows: list[dict]) -> str:
 
 REGATE_NOTE = (
     "The tables above report run-time verdicts, the checker each run was gated by. A run"
-    " stops at its first accept and each repair is prompted with that checker's violations,"
-    " so re-gating committed attempts would invent dialogues that never ran. This list is"
+    " stops at its first accept and each repair is prompted with that checker's report or error"
+    " text, so re-gating committed attempts would invent dialogues that never ran. This list is"
     " every committed attempt whose verdict the checker at commit cdacc07 changes, and the"
     " card that changed it. The list is static, so a later checker fix needs it recomputed."
     " Passed is the attempt's test result; an escape program has none.")
 
+VERDICT_NOTE = (
+    "Every check over every attempt, whether or not the program passed its tests. An unreadable"
+    " program is one Chez's reader refused, so no checker pass ran on it. Any other checker error"
+    " is the checker itself raising an exception. A repair after an error was prompted with the"
+    " error text in place of a full list of violations. The last two columns are over the"
+    " never-accepted tasks of the repair turns table, which leave out tasks that ended in a"
+    " model error.")
+PER_TASK_NOTE = (
+    "Repairs per task is over every task, accepted or not. It counts the repair programs written,"
+    " so a task that ended in a model error adds only those it wrote before the error, and a model"
+    " with many model errors reads low.")
+
 SECTIONS = [
     ("Task success", success_table,
      "Ungated pass@1 is one sample. Gated@3 allows up to four attempts, each repair prompted"
-     " with the checker's violations, so its rate also reflects the extra attempts. A model"
+     " with the checker's report, or its error text when the check errored, so its rate also"
+     " reflects the extra attempts. A model"
      " error fails both gated scores. Ungated pass@1 still counts a turn 0 that ran before"
      " the error."),
     ("Gated vs ungated, paired per task", gap_table,
@@ -291,13 +339,14 @@ SECTIONS = [
      "A false reject is a program the gate rejected that passed its tests. The pooled column"
      " counts every attempt, so a task rejected repeatedly counts up to four times. The turn-0"
      " column counts each task's first program only. A checker error or timeout is not a"
-     " rejection. These columns count passing programs only, so a checker error on a failing"
-     " program appears in neither."),
+     " rejection. The last two columns count passing programs only, and a program that Chez"
+     " cannot read never passes, so the checker verdicts table below counts every check."),
     ("False-reject buckets", bucket_table,
      "Every attempt's false reject, partitioned by the set of violation kinds it reported."),
+    ("Checker verdicts", verdict_table, VERDICT_NOTE),
     ("Repair turns", repair_table,
      "Repairs before the first accept. A never-accepted task spent all three repairs and is"
-     " left out of the mean."),
+     " left out of the mean when accepted. " + PER_TASK_NOTE),
     ("Checker latency", latency_table,
      "Wall time per check over every attempt, nearest-rank percentiles."),
     ("Model errors", error_list,
@@ -362,8 +411,10 @@ def curve_sections(resumed: dict[str, list[dict]]) -> list[tuple]:
      "As the paired table above, with gated@10 in place of gated@3. A re-asked task whose"
      " model error came at turn 0 has a new turn 0, run where that file's later rounds"
      " ran, so its ungated outcome is the new one."),
+    ("Checker verdicts at r10", verdict_table, VERDICT_NOTE),
     ("Repair turns at r10", repair_table,
-     "Repairs before the first accept. A never-accepted task spent all ten repairs."),
+     "Repairs before the first accept. A never-accepted task spent all ten repairs. "
+     + PER_TASK_NOTE),
     ]
 
 

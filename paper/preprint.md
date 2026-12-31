@@ -212,8 +212,9 @@ to the harness.
 ### 2.4 Repair
 
 When the gate rejects a program, the checker's report, one entry per violation, goes back to the
-model. The model may then write a new program. We call each such round a repair turn. Section 4
-reports results with zero, three and ten repair turns.
+model. When the check errored, the error text goes back instead. The model may then write a new
+program. We call each such round a repair turn. Section 4 reports results with zero, three and ten
+repair turns.
 
 ### 2.5 A worked example
 
@@ -376,15 +377,16 @@ Each task is scored three ways:
 
 - **ungated pass@1:** the first program, run against the tests without the gate;
 - **gated@0:** the first program must pass the gate and the tests;
-- **gated@3:** up to three repair turns after a rejection, with the violations fed back, so up to
-  four attempts. The bound is per task: the whole dialogue gets at most three repair turns.
+- **gated@3:** up to three repair turns after a rejection or a checker error, with the report fed
+  back, so up to four attempts. The report is the list of violations, or the error text when the
+  check errored. The bound is per task: the whole dialogue gets at most three repair turns.
 
 A model error, such as a timeout or a reply cut off by the context limit, fails both gated scores.
 Each test run is capped at 10 s and 1 GB, and each check at 60 s and 8 GB.
 
 **Run-time verdicts.** The run-time verdict of a program is the one the checker gave while the run
-was in progress. A run stops at its first accept, and each repair is prompted with the violations
-reported at the time. Re-gating a finished run with a later checker therefore scores dialogues that
+was in progress. A run stops at its first accept, and each repair is prompted with the report of the
+time. Re-gating a finished run with a later checker therefore scores dialogues that
 never took place. Unless a table says otherwise, it uses run-time verdicts. Section 4.6 re-gates the
 older runs with C3, and Appendix C lists the earlier fixes that changed a verdict.
 
@@ -471,7 +473,8 @@ A false reject is a rejected program that passed its tests.
 
 The false reject column pools every attempt, so a task rejected repeatedly counts up to four times.
 The turn-0 column counts each task's first program once. No check errored or timed out on a passing
-program.
+program. That says little about how often checks error, because a program that Chez cannot read
+never passes its tests. Section 4.4 counts the errors over every check.
 
 The rate is high: the gate rejects 61.6% of Opus 5.5's correct first programs, and 57.4% of those of
 the open-weight models. The next table partitions the false rejects by the set of violation kinds
@@ -541,17 +544,42 @@ than a limit of the method.
 
 The next table counts the repair turns each task took before its first accept in the gated@3 runs:
 
-| model | checker | accepted at 0 | 1 | 2 | 3 | never accepted | model error | mean repairs when accepted |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Opus 5.5 | C4 | 63 | 52 | 32 | 10 | 4 | 0 | 0.93 |
-| gemma4-31b | C1 | 29 | 19 | 26 | 15 | 72 | 0 | 1.30 |
-| minimax-m3 | C1 | 44 | 38 | 18 | 15 | 43 | 3 | 1.03 |
-| nemotron-3-ultra | C1 | 43 | 40 | 21 | 16 | 41 | 0 | 1.08 |
-| qwen3.5 † | C1 | 33 | 18 | 17 | 4 | 51 | 38 | 0.89 |
-| open-weight | C1 | 149 | 115 | 82 | 50 | 207 | 41 | 1.08 |
+| model | checker | accepted at 0 | 1 | 2 | 3 | never accepted | model error | mean repairs when accepted | repairs per task |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Opus 5.5 | C4 | 63 | 52 | 32 | 10 | 4 | 0 | 0.93 | 0.98 |
+| gemma4-31b | C1 | 29 | 19 | 26 | 15 | 72 | 0 | 1.30 | 2.06 |
+| minimax-m3 | C1 | 44 | 38 | 18 | 15 | 43 | 3 | 1.03 | 1.55 |
+| nemotron-3-ultra | C1 | 43 | 40 | 21 | 16 | 41 | 0 | 1.08 | 1.57 |
+| qwen3.5 † | C1 | 33 | 18 | 17 | 4 | 51 | 38 | 0.89 | 1.46 |
+| open-weight | C1 | 149 | 115 | 82 | 50 | 207 | 41 | 1.08 | 1.66 |
 
-An accepted open-weight task took 1.08 repairs on average. Opus 5.5 was accepted on 157 of 161 tasks
-within three repairs, at 0.93 repairs per accepted task.
+The mean when accepted leaves out every task that was never accepted. On that column qwen3.5 looks
+the cheapest model, at 0.89. The last column is over all 161 tasks, and there Opus 5.5 is the
+cheapest, at 0.98 repairs per task. The open-weight models took 1.66 per task, against 1.08
+per accepted task. The qwen3.5 figure of 1.46 is low, because a task that ended in a model error
+counts only the repairs written before the error.
+
+**Checks that errored.** A repair turn can also go to a program that no pass judged. The next table
+counts the checks of the same runs. A program is unreadable when Chez's reader refuses it, for
+example over an unbalanced parenthesis. Any other error is the checker itself failing. The last
+column is over the never-accepted tasks of the table above:
+
+| model | checker | checks | unreadable | other error | repairs after an error | last check errored |
+| --- | --- | --- | --- | --- | --- | --- |
+| Opus 5.5 | C4 | 319 | 0 | 0 | 0/158 (0.0%) | 0/4 (0.0%) |
+| gemma4-31b | C1 | 493 | 115 | 2 | 90/332 (27.1%) | 27/72 (37.5%) |
+| minimax-m3 | C1 | 409 | 28 | 2 | 23/249 (9.2%) | 6/43 (14.0%) |
+| nemotron-3-ultra | C1 | 414 | 36 | 0 | 27/253 (10.7%) | 9/41 (22.0%) |
+| qwen3.5 † | C1 | 374 | 122 | 0 | 88/235 (37.4%) | 28/51 (54.9%) |
+| open-weight | C1 | 1,690 | 301 | 4 | 228/1,069 (21.3%) | 70/207 (33.8%) |
+
+Of the open-weight checks, 305 of 1,690 errored, or 18.0%, and none timed out. More than a fifth of
+the open-weight repairs therefore answered an error text and not a list of violations. Of the 207
+never-accepted tasks, 26 got no verdict but errors. No program whose check errored passed its tests,
+so an error never stopped a correct program. The 4 other errors were crashes of C1, and C2 rejects
+those 4 programs.
+
+Opus 5.5 was accepted on 157 of 161 tasks within three repairs.
 
 At the third repair turn, gemma4-31b, minimax-m3 and nemotron-3-ultra were still gaining 15 or 16
 accepts each, so we continued the older gated@3 runs to ten repair turns. Each ten-repair run
@@ -591,7 +619,8 @@ nemotron-3-ultra and 10 of 87 for qwen3.5-27b.
 
 Accepts outrun solves, because a run stops at its first accept whether or not that program passes
 its tests. minimax-m3 had 158 accepted tasks at @10 but solved only 126. For these five models, an
-accepted task took 1.04 repairs on average at @3 and 2.01 at @10.
+accepted task took 1.04 repairs on average at @3 and 2.01 at @10. Over all tasks, accepted or not,
+the ten-repair runs took 2.59 repairs per task.
 
 **Latency.** Over the 2,009 checks of the Section 4.2 runs, a check took 0.32 s at p50 and 0.37 s at
 p95, the same for each model. A program of one line also takes 0.32 s, so starting Chez and loading
@@ -1463,7 +1492,8 @@ The scoring code regenerates the tables from the committed run logs. Under `pape
 Some figures are in none of these files and were counted directly from the logs:
 
 - the open-weight pooled rows of Sections 4.2 to 4.4, and the Opus 5.5 rows of the false rejects,
-  the repair turns and the tasks lost, by the functions of `tier_a_tables.py`;
+  the repair turns, the checks that errored and the tasks lost, by the functions of
+  `tier_a_tables.py`;
 - the violation kinds behind the 43 rejections with the rules in the prompt, and the counts over the
   1,244 new programs in Section 4.7;
 - the 137 tool arguments re-gated at C4 in Section 4.8, and the latencies of Section 4.4;

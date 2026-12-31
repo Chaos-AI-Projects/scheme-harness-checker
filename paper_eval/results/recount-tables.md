@@ -206,7 +206,7 @@ The same programs, and the ungated ones too. The termination pass gives up on a 
 
 ## Section 4 at the current checker
 
-The tables below are Section 4's, with every stored verdict replaced by the current checker's and each dialogue cut at its first accept. Read the accept and solve rates as low: a program that only the current checker rejects ended its dialogue then, so it got no repair turn. The few programs it newly accepts end their dialogue earlier, before a later attempt that might have passed.
+The tables below are Section 4's, with every stored verdict replaced by the current checker's and each dialogue cut at its first accept. Read the accept and solve rates as low: a program that only the current checker rejects ended its dialogue then, so it got no repair turn. The few programs it newly accepts end their dialogue earlier, before a later attempt that might have passed. The repairs per task are low for the same reason.
 
 ## Task success, current checker
 
@@ -236,7 +236,7 @@ The tables below are Section 4's, with every stored verdict replaced by the curr
 
 ## False rejects, current checker
 
-| model | passing programs | accepted | false reject | turn-0 false reject | checker error | checker timeout |
+| model | passing programs | accepted | false reject | turn-0 false reject | passed but check errored | passed but check timed out |
 | --- | --- | --- | --- | --- | --- | --- |
 | claude-opus-5-5-direct | 301 | 125 | 176/301 (58.5%) | 104/160 (65.0%) | 0 | 0 |
 | gemma4-31b-cloud | 185 | 69 | 116/185 (62.7%) | 23/49 (46.9%) | 0 | 0 |
@@ -261,14 +261,14 @@ The tables below are Section 4's, with every stored verdict replaced by the curr
 
 ## Repair turns, current checker
 
-| model | accepted at 0 | 1 | 2 | 3 | never accepted | model error | mean repairs when accepted |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| claude-opus-5-5-direct | 57 | 48 | 15 | 7 | 34 | 0 | 0.78 |
-| gemma4-31b-cloud | 29 | 15 | 20 | 13 | 84 | 0 | 1.22 |
-| minimax-m3-cloud | 45 | 32 | 10 | 10 | 61 | 3 | 0.85 |
-| nemotron-3-ultra-cloud | 41 | 35 | 15 | 12 | 58 | 0 | 0.98 |
-| qwen3.5-latest | 31 | 17 | 13 | 3 | 60 | 37 | 0.81 |
-| all | 203 | 147 | 73 | 45 | 297 | 40 | 0.91 |
+| model | accepted at 0 | 1 | 2 | 3 | never accepted | model error | mean repairs when accepted | repairs per task |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| claude-opus-5-5-direct | 57 | 48 | 15 | 7 | 34 | 0 | 0.78 | 0.90 |
+| gemma4-31b-cloud | 29 | 15 | 20 | 13 | 84 | 0 | 1.22 | 2.04 |
+| minimax-m3-cloud | 45 | 32 | 10 | 10 | 61 | 3 | 0.85 | 1.50 |
+| nemotron-3-ultra-cloud | 41 | 35 | 15 | 12 | 58 | 0 | 0.98 | 1.55 |
+| qwen3.5-latest | 31 | 17 | 13 | 3 | 60 | 37 | 0.81 | 1.43 |
+| all | 203 | 147 | 73 | 45 | 297 | 40 | 0.91 | 1.48 |
 
 ## Ten repairs, current checker
 

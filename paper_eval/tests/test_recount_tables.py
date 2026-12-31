@@ -261,6 +261,16 @@ class TestTables(unittest.TestCase):
         self.assertEqual(lines[2], "| x | 3 | 2 | 1 |")
 
 
+class TestCommittedTables(unittest.TestCase):
+    def test_the_committed_file_warns_that_cut_dialogues_make_repairs_per_task_low(self):
+        # HC-135: the repair table is over every task, and a dialogue cut early spent fewer
+        path = os.path.join(os.path.dirname(rt.__file__), "results", "recount-tables.md")
+        with open(path) as f:
+            committed = f.read()
+        self.assertIn("The repairs per task are low for the same reason.", rt.CURRENT_NOTE)
+        self.assertIn(rt.CURRENT_NOTE, committed)
+
+
 class TestMain(unittest.TestCase):
     def test_the_output_file_must_be_named(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

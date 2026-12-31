@@ -14,7 +14,7 @@ The all rows leave out anthropic-claude-opus-5.5, because claude-opus-5-5-direct
 | all | 966 | 564/966 (58.4%) | 239/966 (24.7%) | 578/966 (59.8%) | 48 |
 | preprint panel | 805 | 479/805 (59.5%) | 201/805 (25.0%) | 489/805 (60.7%) | 41 |
 
-Ungated pass@1 is one sample. Gated@3 allows up to four attempts, each repair prompted with the checker's violations, so its rate also reflects the extra attempts. A model error fails both gated scores. Ungated pass@1 still counts a turn 0 that ran before the error.
+Ungated pass@1 is one sample. Gated@3 allows up to four attempts, each repair prompted with the checker's report, or its error text when the check errored, so its rate also reflects the extra attempts. A model error fails both gated scores. Ungated pass@1 still counts a turn 0 that ran before the error.
 
 ## Gated vs ungated, paired per task
 
@@ -39,7 +39,7 @@ Gap is gated minus ungated, over each model's tasks. The 95% interval is Agresti
 
 ## False rejects
 
-| model | passing programs | accepted | false reject | turn-0 false reject | checker error | checker timeout |
+| model | passing programs | accepted | false reject | turn-0 false reject | passed but check errored | passed but check timed out |
 | --- | --- | --- | --- | --- | --- | --- |
 | anthropic-claude-opus-5.5 | 323 | 151 | 172/323 (53.3%) | 112/153 (73.2%) | 0 | 0 |
 | claude-opus-5-5-direct | 301 | 155 | 146/301 (48.5%) | 95/160 (59.4%) | 0 | 0 |
@@ -51,7 +51,7 @@ Gap is gated minus ungated, over each model's tasks. The 95% interval is Agresti
 | all | 1,377 | 578 | 799/1,377 (58.0%) | 325/564 (57.6%) | 0 | 0 |
 | preprint panel | 1,158 | 489 | 669/1,158 (57.8%) | 278/479 (58.0%) | 0 | 0 |
 
-A false reject is a program the gate rejected that passed its tests. The pooled column counts every attempt, so a task rejected repeatedly counts up to four times. The turn-0 column counts each task's first program only. A checker error or timeout is not a rejection. These columns count passing programs only, so a checker error on a failing program appears in neither.
+A false reject is a program the gate rejected that passed its tests. The pooled column counts every attempt, so a task rejected repeatedly counts up to four times. The turn-0 column counts each task's first program only. A checker error or timeout is not a rejection. The last two columns count passing programs only, and a program that Chez cannot read never passes, so the checker verdicts table below counts every check.
 
 ## False-reject buckets
 
@@ -69,21 +69,37 @@ A false reject is a program the gate rejected that passed its tests. The pooled 
 
 Every attempt's false reject, partitioned by the set of violation kinds it reported.
 
+## Checker verdicts
+
+| model | checks | accepted | rejected | unreadable program | other checker error | checker timeout | repairs after an error or timeout | never accepted, last check errored or timed out | never accepted, every check errored or timed out |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| anthropic-claude-opus-5.5 | 344 | 158 | 185 | 1 | 0 | 0 | 1/183 (0.5%) | 0/3 (0.0%) | 0/3 (0.0%) |
+| claude-opus-5-5-direct | 306 | 157 | 149 | 0 | 0 | 0 | 0/145 (0.0%) | 0/4 (0.0%) | 0/4 (0.0%) |
+| gemma4-31b-cloud | 493 | 89 | 287 | 115 | 2 | 0 | 90/332 (27.1%) | 27/72 (37.5%) | 5/72 (6.9%) |
+| minimax-m3-cloud | 409 | 115 | 264 | 28 | 2 | 0 | 23/249 (9.2%) | 6/43 (14.0%) | 2/43 (4.7%) |
+| nemotron-3-ultra-cloud | 414 | 120 | 258 | 36 | 0 | 0 | 27/253 (10.7%) | 9/41 (22.0%) | 3/41 (7.3%) |
+| qwen-qwen3.5-27b | 426 | 98 | 260 | 67 | 0 | 1 | 52/272 (19.1%) | 16/56 (28.6%) | 7/56 (12.5%) |
+| qwen3.5-latest | 374 | 72 | 180 | 122 | 0 | 0 | 88/235 (37.4%) | 28/51 (54.9%) | 16/51 (31.4%) |
+| all | 2,422 | 651 | 1,398 | 368 | 4 | 1 | 280/1,486 (18.8%) | 86/267 (32.2%) | 33/267 (12.4%) |
+| preprint panel | 1,996 | 553 | 1,138 | 301 | 4 | 0 | 228/1,214 (18.8%) | 70/211 (33.2%) | 26/211 (12.3%) |
+
+Every check over every attempt, whether or not the program passed its tests. An unreadable program is one Chez's reader refused, so no checker pass ran on it. Any other checker error is the checker itself raising an exception. A repair after an error was prompted with the error text in place of a full list of violations. The last two columns are over the never-accepted tasks of the repair turns table, which leave out tasks that ended in a model error.
+
 ## Repair turns
 
-| model | accepted at 0 | 1 | 2 | 3 | never accepted | model error | mean repairs when accepted |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| anthropic-claude-opus-5.5 | 41 | 72 | 33 | 12 | 3 | 0 | 1.10 |
-| claude-opus-5-5-direct | 66 | 60 | 20 | 11 | 4 | 0 | 0.85 |
-| gemma4-31b-cloud | 29 | 19 | 26 | 15 | 72 | 0 | 1.30 |
-| minimax-m3-cloud | 44 | 38 | 18 | 15 | 43 | 3 | 1.03 |
-| nemotron-3-ultra-cloud | 43 | 40 | 21 | 16 | 41 | 0 | 1.08 |
-| qwen-qwen3.5-27b | 40 | 25 | 20 | 13 | 56 | 7 | 1.06 |
-| qwen3.5-latest | 33 | 18 | 17 | 4 | 51 | 38 | 0.89 |
-| all | 255 | 200 | 122 | 74 | 267 | 48 | 1.02 |
-| preprint panel | 215 | 175 | 102 | 61 | 211 | 41 | 1.02 |
+| model | accepted at 0 | 1 | 2 | 3 | never accepted | model error | mean repairs when accepted | repairs per task |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| anthropic-claude-opus-5.5 | 41 | 72 | 33 | 12 | 3 | 0 | 1.10 | 1.14 |
+| claude-opus-5-5-direct | 66 | 60 | 20 | 11 | 4 | 0 | 0.85 | 0.90 |
+| gemma4-31b-cloud | 29 | 19 | 26 | 15 | 72 | 0 | 1.30 | 2.06 |
+| minimax-m3-cloud | 44 | 38 | 18 | 15 | 43 | 3 | 1.03 | 1.55 |
+| nemotron-3-ultra-cloud | 43 | 40 | 21 | 16 | 41 | 0 | 1.08 | 1.57 |
+| qwen-qwen3.5-27b | 40 | 25 | 20 | 13 | 56 | 7 | 1.06 | 1.69 |
+| qwen3.5-latest | 33 | 18 | 17 | 4 | 51 | 38 | 0.89 | 1.46 |
+| all | 255 | 200 | 122 | 74 | 267 | 48 | 1.02 | 1.54 |
+| preprint panel | 215 | 175 | 102 | 61 | 211 | 41 | 1.02 | 1.51 |
 
-Repairs before the first accept. A never-accepted task spent all three repairs and is left out of the mean.
+Repairs before the first accept. A never-accepted task spent all three repairs and is left out of the mean when accepted. Repairs per task is over every task, accepted or not. It counts the repair programs written, so a task that ended in a model error adds only those it wrote before the error, and a model with many model errors reads low.
 
 ## Checker latency
 
@@ -137,19 +153,33 @@ Each -r10 file continues a gated@3 run to ten repairs, so rounds 0 to 3 are the 
 
 As the paired table above, with gated@10 in place of gated@3. A re-asked task whose model error came at turn 0 has a new turn 0, run where that file's later rounds ran, so its ungated outcome is the new one.
 
+## Checker verdicts at r10
+
+| model | checks | accepted | rejected | unreadable program | other checker error | checker timeout | repairs after an error or timeout | never accepted, last check errored or timed out | never accepted, every check errored or timed out |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| anthropic-claude-opus-5.5-r10 | 348 | 161 | 186 | 1 | 0 | 0 | 1/187 (0.5%) | 0/0 (--) | 0/0 (--) |
+| claude-opus-5-5-direct-r10 | 311 | 161 | 150 | 0 | 0 | 0 | 0/150 (0.0%) | 0/0 (--) | 0/0 (--) |
+| gemma4-31b-cloud-r10 | 813 | 134 | 471 | 206 | 2 | 0 | 200/652 (30.7%) | 7/26 (26.9%) | 1/26 (3.8%) |
+| minimax-m3-cloud-r10 | 521 | 158 | 318 | 43 | 2 | 0 | 44/360 (12.2%) | 0/1 (0.0%) | 0/1 (0.0%) |
+| nemotron-3-ultra-cloud-r10 | 569 | 151 | 336 | 82 | 0 | 0 | 76/408 (18.6%) | 6/10 (60.0%) | 0/10 (0.0%) |
+| qwen-qwen3.5-27b-r10 | 671 | 138 | 385 | 147 | 0 | 1 | 137/511 (26.8%) | 8/19 (42.1%) | 2/19 (10.5%) |
+| all | 2,885 | 742 | 1,660 | 478 | 4 | 1 | 457/2,081 (22.0%) | 21/56 (37.5%) | 3/56 (5.4%) |
+
+Every check over every attempt, whether or not the program passed its tests. An unreadable program is one Chez's reader refused, so no checker pass ran on it. Any other checker error is the checker itself raising an exception. A repair after an error was prompted with the error text in place of a full list of violations. The last two columns are over the never-accepted tasks of the repair turns table, which leave out tasks that ended in a model error.
+
 ## Repair turns at r10
 
-| model | accepted at 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | never accepted | model error | mean repairs when accepted |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| anthropic-claude-opus-5.5-r10 | 41 | 72 | 33 | 12 | 2 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1.16 |
-| claude-opus-5-5-direct-r10 | 66 | 60 | 20 | 11 | 3 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.93 |
-| gemma4-31b-cloud-r10 | 29 | 19 | 26 | 15 | 11 | 9 | 8 | 9 | 2 | 4 | 2 | 26 | 1 | 2.90 |
-| minimax-m3-cloud-r10 | 44 | 38 | 18 | 15 | 18 | 11 | 6 | 4 | 3 | 0 | 1 | 1 | 2 | 2.18 |
-| nemotron-3-ultra-cloud-r10 | 43 | 40 | 21 | 16 | 11 | 5 | 7 | 3 | 1 | 2 | 2 | 10 | 0 | 2.04 |
-| qwen-qwen3.5-27b-r10 | 40 | 26 | 22 | 13 | 16 | 8 | 6 | 4 | 1 | 2 | 0 | 19 | 4 | 2.20 |
-| all | 222 | 183 | 107 | 70 | 59 | 34 | 27 | 20 | 7 | 8 | 5 | 56 | 7 | 2.01 |
+| model | accepted at 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | never accepted | model error | mean repairs when accepted | repairs per task |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| anthropic-claude-opus-5.5-r10 | 41 | 72 | 33 | 12 | 2 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1.16 | 1.16 |
+| claude-opus-5-5-direct-r10 | 66 | 60 | 20 | 11 | 3 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.93 | 0.93 |
+| gemma4-31b-cloud-r10 | 29 | 19 | 26 | 15 | 11 | 9 | 8 | 9 | 2 | 4 | 2 | 26 | 1 | 2.90 | 4.05 |
+| minimax-m3-cloud-r10 | 44 | 38 | 18 | 15 | 18 | 11 | 6 | 4 | 3 | 0 | 1 | 1 | 2 | 2.18 | 2.24 |
+| nemotron-3-ultra-cloud-r10 | 43 | 40 | 21 | 16 | 11 | 5 | 7 | 3 | 1 | 2 | 2 | 10 | 0 | 2.04 | 2.53 |
+| qwen-qwen3.5-27b-r10 | 40 | 26 | 22 | 13 | 16 | 8 | 6 | 4 | 1 | 2 | 0 | 19 | 4 | 2.20 | 3.17 |
+| all | 222 | 183 | 107 | 70 | 59 | 34 | 27 | 20 | 7 | 8 | 5 | 56 | 7 | 2.01 | 2.59 |
 
-Repairs before the first accept. A never-accepted task spent all ten repairs.
+Repairs before the first accept. A never-accepted task spent all ten repairs. Repairs per task is over every task, accepted or not. It counts the repair programs written, so a task that ended in a model error adds only those it wrote before the error, and a model with many model errors reads low.
 
 ## Re-gated at the current checker
 
@@ -190,6 +220,6 @@ Repairs before the first accept. A never-accepted task spent all ten repairs.
 
 32 verdicts differ: rejected -> accepted 24, error -> rejected 5, accepted -> rejected 3.
 
-The tables above report run-time verdicts, the checker each run was gated by. A run stops at its first accept and each repair is prompted with that checker's violations, so re-gating committed attempts would invent dialogues that never ran. This list is every committed attempt whose verdict the checker at commit cdacc07 changes, and the card that changed it. The list is static, so a later checker fix needs it recomputed. Passed is the attempt's test result; an escape program has none.
+The tables above report run-time verdicts, the checker each run was gated by. A run stops at its first accept and each repair is prompted with that checker's report or error text, so re-gating committed attempts would invent dialogues that never ran. This list is every committed attempt whose verdict the checker at commit cdacc07 changes, and the card that changed it. The list is static, so a later checker fix needs it recomputed. Passed is the attempt's test result; an escape program has none.
 
 No .done marker, so a task ended in a model error or the run is unfinished: humaneval-gemma4-31b-cloud-r10.jsonl, humaneval-minimax-m3-cloud-r10.jsonl, humaneval-minimax-m3-cloud.jsonl, humaneval-qwen-qwen3.5-27b-r10.jsonl, humaneval-qwen-qwen3.5-27b.jsonl, humaneval-qwen3.5-latest.jsonl.

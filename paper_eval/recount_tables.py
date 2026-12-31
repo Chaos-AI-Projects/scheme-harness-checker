@@ -472,7 +472,7 @@ CURRENT_NOTE = (
     " checker's and each dialogue cut at its first accept. Read the accept and solve rates as"
     " low: a program that only the current checker rejects ended its dialogue then, so it got"
     " no repair turn. The few programs it newly accepts end their dialogue earlier, before a"
-    " later attempt that might have passed.")
+    " later attempt that might have passed. The repairs per task are low for the same reason.")
 SEED_NOTE = (
     "A mutant counts only if the current checker accepts the program it was made from. The"
     " others would be rejected for a fault of that program, not of the mutation. The float rule"

@@ -426,7 +426,44 @@ class TestTierBCurve(unittest.TestCase):
         self.assertEqual(tables.tier_b_cut(r10, r3, 3), (True, True))
         self.assertEqual(tables.tier_b_cut(r10, r3, 5), (False, False))
 
-    def test_a_cut_inside_the_r10_run_has_no_utility(self):
+    def test_a_streak_through_the_r3_end_keeps_the_r3_utility(self):
+        # No rejected program runs, so the task stands where the r3 run left it (HC-138).
+        r3 = task("m", "slack", True, 3, status="rejected", utility=True, steps=run("RRRR"))
+        r10 = task("m", "slack", True, 10, utility=False, steps=run("RRRRRRA"))
+        self.assertEqual(tables.tier_b_cut(r10, r3, 5), (True, True))
+        self.assertEqual(tables.tier_b_cut(r10, r3, 10), (False, False))
+
+    def test_a_streak_still_running_at_the_r10_end_takes_the_r10_utility(self):
+        steps = run("A", "R" * 8)
+        for status, utility in [("rejected", True), ("max_steps", True), ("answered", None)]:
+            with self.subTest(status=status):
+                r10 = task("m", "slack", True, 10, status=status, utility=True, steps=steps)
+                self.assertEqual(tables.tier_b_cut(r10, None, 5), (True, utility))
+
+    def test_an_accepted_program_after_the_cut_hides_the_r10_utility(self):
+        r10 = task("m", "slack", True, 10, status="rejected", utility=True,
+                   steps=run("RRRRRR", "A", "R" * 11))
+        self.assertEqual(tables.tier_b_cut(r10, None, 5), (True, None))
+
+    def test_a_last_program_that_ran_hides_the_utility_of_a_run_out_of_steps(self):
+        r10 = task("m", "slack", True, 10, status="max_steps", utility=True,
+                   steps=run("RRRRRR", "A"))
+        self.assertEqual(tables.tier_b_cut(r10, None, 5), (True, None))
+
+    def test_an_accepted_program_between_the_cut_and_the_r3_end_hides_its_utility(self):
+        r3 = task("m", "slack", True, 3, status="rejected", utility=True,
+                  steps=run("RRR", "A", "RRRR"))
+        r10 = task("m", "slack", True, 10, steps=run("RRR", "A", "RRRRRR", "A"))
+        self.assertEqual(tables.tier_b_cut(r10, r3, 2), (True, None))
+        self.assertEqual(tables.tier_b_cut(r10, r3, 5), (True, True))
+
+    def test_an_r3_run_that_ended_in_a_model_error_lends_no_utility(self):
+        # Its task ran again from the start, so the r10 run does not continue it.
+        r3 = task("m", "slack", True, 3, status="model_error", utility=True, steps=run("RR"))
+        r10 = task("m", "slack", True, 10, steps=run("RRRRRR", "A"))
+        self.assertEqual(tables.tier_b_cut(r10, r3, 5), (True, None))
+
+    def test_a_cut_after_an_accepted_program_inside_the_r10_run_has_no_utility(self):
         r3 = task("m", "slack", True, 3, status="rejected", utility=False, steps=run("RRRR"))
         r10 = task("m", "slack", True, 10, steps=run("RRRRA", "RRRRRR", "A"))
         self.assertEqual(tables.tier_b_cut(r10, r3, 3), (True, False))
@@ -467,12 +504,12 @@ class TestTierBCurve(unittest.TestCase):
         r10 = task("m", "slack", True, 10, status="rejected", utility=True,
                    steps=run("A", "R" * 11))
         self.assertEqual(tables.tier_b_cut(r10, None, 10), (True, True))
-        self.assertEqual(tables.tier_b_cut(r10, None, 5), (True, None))
+        self.assertEqual(tables.tier_b_cut(r10, None, 5), (True, True))
 
     def test_curve_pairs_each_r10_task_with_its_r3_record(self):
         rows = [task("m", "slack", True, 3, status="rejected", utility=False,
                      steps=run("RRRR"), tid=0),
-                task("m", "slack", True, 10, steps=run("RRRRRRA"), tid=0),
+                task("m", "slack", True, 10, steps=run("RRRRA", "RRRRRR", "A"), tid=0),
                 task("m", "slack", True, 3, status="rejected", utility=False,
                      steps=run("RRRR"), tid=1),
                 task("m", "slack", True, 10, steps=run("RRRRA"), tid=1),
@@ -485,10 +522,42 @@ class TestTierBCurve(unittest.TestCase):
         self.assertEqual(lines[0], "| model | tasks | ended by rejection r3"
                                    " | ended by rejection r5 | ended by rejection r10"
                                    " | utility r3 | utility r5 | utility r10"
-                                   " | cut inside the run |")
+                                   " | no score |")
         self.assertEqual(lines[2], "| m | 3 | 2/3 (66.7%) | 1/3 (33.3%) | 0/3 (0.0%)"
                                    " | 0/3 (0.0%) | 1/3 (33.3%) | 2/3 (66.7%) | r5 1 |")
         self.assertEqual(len(lines), 3)
+
+
+class TestTierBCurveResults(unittest.TestCase):
+    """The committed Tier B records (HC-138)."""
+
+    @classmethod
+    def setUpClass(cls):
+        results = os.path.join(os.path.dirname(tables.__file__), "results")
+        cls.rows = tables.tier_b_rows(os.path.join(results, "tier_b", "*.jsonl"))
+        with open(os.path.join(results, "hc74-tier-b.md")) as f:
+            cls.report = f.read()
+
+    def test_every_cut_has_a_score(self):
+        for line in tables.tier_b_curve_table(self.rows).splitlines()[2:]:
+            self.assertTrue(line.endswith(" | 0 |"), line)
+
+    def test_a_task_rejected_through_both_ends_has_one_utility(self):
+        # The rule the r5 scores rest on, checked where both runs were scored.
+        r3s = {(r["model"], r["suite"], r["task"]): r for r in self.rows
+               if tables._arm(r) == (True, 3) and r["status"] == "rejected"}
+        pairs = [(r3s[key], r) for r in self.rows if tables._arm(r) == (True, 10)
+                 and r["status"] == "rejected"
+                 and (key := (r["model"], r["suite"], r["task"])) in r3s
+                 and "accepted" not in [s["check_status"]
+                                        for s in r["steps"][len(r3s[key]["steps"]):]]]
+        self.assertEqual(len(pairs), 39)
+        for r3, r10 in pairs:
+            self.assertEqual(r3["utility"], r10["utility"], r10["task"])
+
+    def test_the_tracked_report_carries_the_curve_and_its_note(self):
+        self.assertIn(tables.tier_b_curve_table(self.rows), self.report)
+        self.assertIn(tables.CURVE_NOTE, self.report)
 
 
 class TestTableShape(unittest.TestCase):

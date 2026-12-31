@@ -1434,19 +1434,20 @@ C1 and C2:
 | nemotron-3-ultra | 110 | 42 | 78 | 97 | 112 | 122 | 126 | 131 | 133 | 134 | 136 | 138 |
 | qwen3.5-27b | 87 | 38 | 62 | 80 | 90 | 102 | 107 | 111 | 113 | 114 | 115 | 115 |
 
-**Five repair turns in Tier B.** The r5 scores come from the r10 run, without the task that was run
-again:
+**Five repair turns in Tier B.** The r5 scores come from the r3 and r10 runs, without the task that
+was run again:
 
 | model | refused r5 | utility r5 |
 | --- | --- | --- |
 | deepseek-v4-flash | 0 | 80 |
-| gemma4-31b | 45 | 41 |
+| gemma4-31b | 45 | 42 |
 | minimax-m3 | 1 | 74 |
-| qwen3.5-27b | 2 | 79 |
+| qwen3.5-27b | 2 | 80 |
 | Opus 5.5 | 0 | 94 |
 
-A task that the r5 bound would have stopped kept running and has no r5 score. It counts as unsolved,
-so r5 utility is a lower bound.
+The r5 bound would have stopped 48 tasks. A refused program never runs, so a task's score cannot
+change during a run of refusals. For 46 of the 48, that run of refusals also ended the r3 run, so
+the r5 score is the r3 score. For the other two it ended the r10 run, which gives the score.
 
 **Opus 5.5 through OrcaRouter.** An earlier Opus 5.5 run went through OrcaRouter, and its files stay
 with the results. Its Tier A part used a checker between C1 and C2, and its Tier B part used C2.

@@ -293,13 +293,16 @@ CURVE_NOTE = ("Each gated r3 task that ended by rejection was resumed to 10 repa
               " program; one that ended in a model error was run again from the start,"
               " and the rest carry over unchanged. A run with k repairs ends at its"
               " first k+1 rejections in a row, so the r10 run holds the r5 outcome too."
-              " Utility is scored only where a run really ended: at r3 it is the r3"
-              " run's, at r10 the r10 run's. A task whose r5 cut falls inside the r10"
-              " run has no score there and counts as unsolved; the last column counts"
-              " them. Here a task ends by rejection when its gate refuses k+1 programs in"
-              " a row, a checker error counting as a refusal as it does in the run; the"
-              " false-reject table leaves out a task whose last check was a checker"
-              " error. The resumed run replays each earlier program as a scheme block,"
+              " Utility is scored only where a run really ended, but no rejected program"
+              " runs, so a task's utility stays the same through a streak of rejections."
+              " A task cut at r5 therefore takes the utility of its r3 run, or of an r10"
+              " run that ended without an answer, when no program was accepted between"
+              " the cut and that run's end. Any other cut task has no score and counts as"
+              " unsolved; the last column counts them. Here a task ends by rejection when"
+              " its gate refuses k+1 programs in a row, a checker error counting as a"
+              " refusal as it does in the run; the false-reject table leaves out a task"
+              " whose last check was a checker error. The resumed run replays"
+              " each earlier program as a scheme block,"
               " not the model's own reply text. Records with a model error are left out."
               " A resumed task may have run on another host than its r3 run; the table"
               " of which model ran each row names the host each part ran on. That table"
@@ -314,18 +317,24 @@ def tier_b_cut(r10: dict, r3: dict | None, k: int) -> tuple[bool, bool | None]:
     """Ended by rejection, and utility, had the r10 run had k repairs per program (HC-97).
 
     A run with k repairs ends at its first k+1 rejections in a row, so the r10 run
-    holds every smaller budget's run up to that point. Utility is known only where
-    some run actually ended there: the r10 run itself, or the r3 run it resumed.
-    Anywhere else it is None."""
+    holds every smaller budget's run up to that point. A rejected program never
+    runs, so the environment and the empty answer, and with them the utility, stay
+    the same until a program is accepted or the model answers. The cut therefore
+    has the utility of the r10 run, or of the r3 run it resumed, if that run ended
+    without an answer and no program was accepted between its end and the cut.
+    Otherwise it is None (HC-138)."""
+    refused = [step["check_status"] != "accepted" for step in r10["steps"]]
+    ends = [r10] if r10["status"] != "answered" else []
+    if r3 is not None and r3["status"] == "rejected":
+        ends.append(r3)
     streak = 0
-    for i, step in enumerate(r10["steps"]):
-        streak = streak + 1 if step["check_status"] != "accepted" else 0
+    for cut, no in enumerate(refused, 1):
+        streak = streak + 1 if no else 0
         if streak > k:
-            if i == len(r10["steps"]) - 1 and r10["status"] == "rejected":
-                return True, r10["utility"]
-            if (r3 is not None and r3["status"] == "rejected"
-                    and i == len(r3["steps"]) - 1):
-                return True, r3["utility"]
+            for end in ends:
+                first, last = sorted((cut, len(end["steps"])))
+                if all(refused[first:last]):
+                    return True, end["utility"]
             return True, None
     return r10["status"] == "rejected", r10["utility"]
 
@@ -336,19 +345,19 @@ def tier_b_curve_table(rows: list[dict]) -> str:
     top = (True, CURVE[-1])
     r3s = {(r["model"], r["suite"], r["task"]): r for r in rows if _arm(r) == (True, 3)}
     lines = [_row(["model", "tasks", *(f"ended by rejection r{k}" for k in CURVE),
-                   *(f"utility r{k}" for k in CURVE), "cut inside the run"]),
+                   *(f"utility r{k}" for k in CURVE), "no score"]),
              _row(["---"] * (3 + 2 * len(CURVE)))]
     for model in sorted({r["model"] for r in rows if _arm(r) == top}):
         mine = [r for r in rows if r["model"] == model and _arm(r) == top
                 and r["status"] != "model_error"]
         cuts = [[tier_b_cut(r, r3s.get((model, r["suite"], r["task"])), k) for r in mine]
                 for k in CURVE]
-        inside = ", ".join(f"r{k} {n}" for k, n in
-                           zip(CURVE, (sum(u is None for _, u in c) for c in cuts)) if n)
+        unknown = ", ".join(f"r{k} {n}" for k, n in
+                            zip(CURVE, (sum(u is None for _, u in c) for c in cuts)) if n)
         lines.append(_row([model, len(mine),
                            *(rate(sum(e for e, _ in c), len(mine)) for c in cuts),
                            *(rate(sum(bool(u) for _, u in c), len(mine)) for c in cuts),
-                           inside or "0"]))
+                           unknown or "0"]))
     return "\n".join(lines)
 
 

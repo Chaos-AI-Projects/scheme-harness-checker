@@ -3,10 +3,11 @@
 ## Abstract
 
 An agent that answers by writing a program hands that program to an interpreter, and often nothing
-inspects the program first. We present harness-checker, a static gate that runs before execution
-and fails closed. It accepts a Chez Scheme program only when three checks pass. Every called
-procedure must be on an allowlist, every call must pass a type check, and every recursion must pass
-a size-change termination check over a 0CFA call graph. Unlike Starlark, the gate admits recursion.
+inspects the program first. We present harness-checker, a static gate that runs before execution and
+fails closed. It accepts a Chez Scheme program only when three checks pass. Every called procedure
+must be on an allowlist, a type check that covers only some of the calls must find no error, and
+every recursion must pass a size-change termination check over a 0CFA call graph. Unlike Starlark,
+the gate admits recursion.
 
 We measure what the gate costs. On HumanEval in Scheme, Claude Opus 5.5 solved 98.8% of tasks
 without the gate. It solved 37.9% when its first program also had to pass the gate, and 95.0% with
@@ -19,12 +20,14 @@ from three identical runs of one model, chance alone keeps such a gap within 7.6
 of the time.
 
 Three caveats limit these results. First, only the HumanEval scores of Opus 5.5 and the AgentDojo
-scores of GPT-6.2 Sol belong to the current checker. The other gated runs used versions that let a
-loop count on a floating-point number, which need not terminate. Forbidding that rejects 131 of the
-830 stored HumanEval programs that the version before accepts. Second, the benefit rests on unsafe
-programs that we seeded. Among 7,037 programs written only to solve a task, one timed out and one
-named a forbidden procedure in a call, which it did not reach. Third, no attacker has tested the
-gate. Two strong models were asked to get a bad program accepted, and both refused every time.
+scores of GPT-6.2 Sol belong to the newest checker that we evaluated. After those runs we found two
+kinds of endless loop that it accepts and that later versions reject. The other gated runs used
+versions that let a loop count on a floating-point number, which need not terminate. Forbidding that
+rejects 131 of the 830 stored HumanEval programs that the version before accepts. Second, the
+benefit rests on unsafe programs that we seeded. Among 7,037 programs written only to solve a task,
+one timed out and one named a forbidden procedure in a call, which it did not reach. Third, no
+attacker has tested the gate. Two strong models were asked to get a bad program accepted, and both
+refused every time.
 
 ## 1. Problem
 
@@ -36,8 +39,9 @@ a timeout. A call to `system` or `delete-file` is stopped only if the sandbox ha
 We want to reject such a program before it runs and tell the model why, so that the model can
 repair the program. Doing so requires one gate with three properties:
 
-- **Fail-closed.** Anything the analysis cannot show to be safe is rejected, including programs it
-  cannot read.
+- **Fail-closed.** A name or a recursion that the analysis cannot show to be safe is rejected, and
+  so is a program that it cannot read. The type check is weaker, because it lets through a call that
+  it cannot judge (Section 2.2).
 - **Recursion admitted.** Of the first HumanEval programs that passed their tests in our older runs
   (Section 4.1), 70.1% recurse or use a `do` loop. A gate that banned both would reject them.
 - **Actionable.** Each violation names the call, the argument or the loop at fault, so a repair turn
@@ -54,7 +58,8 @@ mistake, or because text that the model read steered it. The gate does not need 
 The gate is meant to stop three things before the program runs:
 
 - a call to a procedure or tool that the harness did not list;
-- a call whose arguments visibly break the declared types;
+- a call whose arguments visibly break the types that the checker knows or infers, if it is one that
+  the type check covers (Section 2.2);
 - a recursion that the checker cannot show to terminate.
 
 It does not stop the following:
@@ -74,8 +79,8 @@ report names the loop. We do not measure how much that ordering is worth.
 
 - A fail-closed gate that combines an allowlist, argument types and size-change termination, and
   that reports each violation in a form a model can repair from (Section 2).
-- A statement of what the gate checks, with the assumptions it needs and the one that is known to
-  fail (Section 3).
+- A statement of what the gate checks, with the assumptions it needs, the one that is known to fail,
+  and the bugs found in the version we evaluated (Section 3).
 - A measurement on 161 HumanEval tasks and five models of the tasks lost, the correct programs
   rejected, and how both change over ten repair turns (Sections 4.2 to 4.5).
 - A comparison on one strong model of repair with and without the report, of a prompt with and
@@ -132,14 +137,21 @@ The tables call a violation of this pass an allowlist violation.
 ### 2.2 Argument types
 
 The type check works in two steps. The first step infers constraints on each formal from its uses,
-so `(+ x 1)` makes `x` a number. The second step checks each call site's arity and argument types
-forward. A formal whose uses demand two types that cannot both hold, such as a number and a string,
-fails the first step. The tables call that a constraint violation. A call site that fails the second
-step is a type violation. The type language has numbers, strings, booleans, characters, symbols,
-pairs, lists, vectors, records, unions, functions and type variables. Builtin signatures come from a
-data file. Tool signatures come from the tool's JSON Schema, and references to named definitions in
-the schema are followed. So a tool called with a string where its schema declares a number is
-rejected before the call.
+so `(+ x 1)` makes `x` a number. The second step checks the arity and argument types of each call
+that names a builtin, a tool or a top-level procedure that the program writes as `(define (f x)
+...)` or `(define f (lambda (x) ...))`. A formal whose uses demand two types that cannot both hold,
+such as a number and a string, fails the first step. The tables call that a constraint violation. A
+call site that fails the second step is a type violation. The type language has numbers, strings,
+booleans, characters, symbols, pairs, lists, vectors, records, unions, functions and type variables.
+Builtin signatures come from a data file. Tool signatures come from the tool's JSON Schema, and
+references to named definitions in the schema are followed. So a tool called with a string where its
+schema declares a number is rejected before the call.
+
+No version checks other calls, such as one to a parameter, a local procedure, a `lambda`, a
+`case-lambda`, a procedure that another expression returned, or a second name for any procedure. For
+example, the gate accepts `(let ((g car)) (g 5))`, which crashes. Nor does any version find every
+error in the calls that it does check, and the version we evaluated skips `case` clauses (Section
+3). So the type check is a check and not a guarantee.
 
 The type system is not Hindley-Milner. Nothing is unified across definitions and nothing is
 generalised. A type variable in a builtin signature matches any argument rather than being solved
@@ -250,7 +262,7 @@ and the exact-number rule rejects the definition.
 ## 3. What the gate checks, and what it does not
 
 The gate makes two claims about the programs it accepts. Neither has been proved. Each rests on an
-informal argument and on the assumptions listed with it.
+informal argument and on the assumptions listed with it. We make no such claim about argument types.
 
 **Claim 1 (calls).** An accepted program calls only allowlisted procedures, its own definitions and
 declared tools. The claim follows from the deny-by-default walk under three assumptions:
@@ -282,8 +294,41 @@ B3 is known to fail, so Claim 2 has a known gap. The gate accepts
 count steps over the stop. A step of 3 or a start of 1/2 can miss the stop in the same way. Closing
 this gap needs a value-range analysis, which the checker does not have.
 
+Claim 2 also fails for the newest version that we evaluated, which Section 4.1 calls C4. After its
+runs had ended we found that it accepts two more kinds of endless loop. In the first, the program
+redefines a builtin, such as `cdr`, inside the body of a `parameterize` form, and the termination
+pass takes the new procedure for Chez's own:
+
+```scheme
+(parameterize ()
+  (define (cdr x) x)
+  (let f ((l (list 1)))
+    (if (null? l) 0 (f (cdr l)))))
+```
+
+In the second, the loop is hidden in a clause of a `case` form. Chez reads the clause `'(k n)` below
+as the datum `quote` with the body `(k n)`, and the pass took it for quoted data:
+
+```scheme
+(define (k n) (case n '(k n) (else 1)))
+(display (k 'quote))
+```
+
+Later versions reject both kinds.
+
+C4 misses argument errors too, in calls that the type check is meant to cover:
+
+- It reports no wrong type or argument count inside a `case` clause.
+- It loses some of the types that `set!` assigns.
+- It accepts some crashing calls, such as an `apply` or a `map`, whose procedure may be either of
+  two lambdas with rest arguments.
+
+Later versions report the errors in `case` clauses and some of the others. They still lose, for
+example, the type that `set!` gives to a formal, because the type pass prefers a missed error to a
+false one.
+
 We state the claims with care because fail-open bugs have already been found and fixed. A fail-open
-bug lets the gate accept a program that it should reject. The fixed bugs were:
+bug lets the gate accept a program that it should reject. The bugs fixed before C4 were:
 
 1. a binding named after a keyword could pass the allowlist (Section 2.1);
 2. the type pass returned `Any` for every `do` form, so a wrongly typed builtin argument inside a
@@ -301,7 +346,7 @@ bug lets the gate accept a program that it should reject. The fixed bugs were:
 Bugs 4 to 9 were found after the older runs of Section 4.1 had finished, and before the newest runs
 began. Section 4.6 reports what the fix of bug 4 does to the older results. One gap in tool types
 was closed in the same period: a parameter whose schema refers to a named definition went unchecked
-(Section 4.8). More such bugs may exist, and Section 4.7 describes one search for them.
+(Section 4.8). We expect that more such bugs exist, and Section 4.7 describes one search for them.
 
 The gate is incomplete by design, and the known losses are:
 
@@ -353,9 +398,11 @@ version behind its verdicts:
 | C3 | d2c49c1 | the exact-number rule, which fixes bug 4 | none, only re-gated programs |
 | C4 | cd9d855 | the fixes of bugs 5 to 9 | the newest Opus 5.5 runs in Tier A, GPT-6.2 Sol in Tier B, and one rerun Tier B task |
 
-C4 is the current checker. We fixed its commit before the newest runs began and changed nothing
-until they ended. The version behind the open-weight Tier B runs was not recorded, but it is older
-than C3.
+C4 is the newest version evaluated here. We fixed its commit before the newest runs began and
+changed nothing until they ended. Later versions fix errors that Section 3 lists. None of those
+fixes rejects a stored program that C4 accepts. One of them also accepts stored programs that C4
+rejects, so the costs that we measured with C4 belong to it alone. The version behind the
+open-weight Tier B runs was not recorded, but it is older than C3.
 
 **Newest and older runs.** Opus 5.5 ran Tier A again at C4, on 2026-12-29. Sections 4.2 to 4.4 and
 4.6 report that run. GPT-6.2 Sol ran Tier B at C4, on 2026-12-30. Section 4.9 reports it, with one
@@ -651,7 +698,7 @@ Adding hashtable procedures would lower the rate further, but the result would n
 The checker does not follow every use of a procedure stored in a hashtable, so a program that calls
 itself through one can be accepted.
 
-### 4.6 The current checker: four arms on Opus 5.5, and a low estimate for the rest
+### 4.6 The newest evaluated checker: four arms on Opus 5.5, and a low estimate for the rest
 
 The first four parts of this section report new runs of Opus 5.5 gated by C4. Each arm ran once over
 the 161 Tier A tasks, and no task ended in a model error. The last part re-gates the older runs with
@@ -750,7 +797,7 @@ The C3 column is a low estimate. A program that only C3 rejects ended its dialog
 the model never saw the new violation and never got a turn to repair it. Opus 5.5 shows how low such
 an estimate can be. The same cut of its older run gives 125 of 161, and its new run at the stricter
 C4 solved 153. The two runs also differ in the hashtable sentence of the prompt. We do not claim the
-C1 scores of Sections 4.2 to 4.4 for the current checker.
+C1 scores of Sections 4.2 to 4.4 for C4.
 
 C4 changes few stored verdicts. Of the distinct stored programs that C3 accepts, it rejects 7 of 791
 in Tier A and 1 of 2,198 in Tier B. All eight use a name before defining it. Section 4.9 says what
@@ -892,8 +939,9 @@ all known when we wrote the search:
 
 C4 rejects all 117. The search missed four of the six holes, though some of its changes were written
 with three of the missed ones in mind. It could hardly have found the `set!` hole, because
-`string-contains` is the only supplied name that Chez lets a program assign. So finding nothing in
-C4 is some evidence about loops that count. It is weak evidence about recursion through stored
+`string-contains` is the only supplied name that Chez lets a program assign. The search also found
+neither of the two kinds of endless loop that we later found in C4 (Section 3). So finding nothing
+in C4 is some evidence about loops that count. It is weak evidence about recursion through stored
 procedures, forbidden calls, reassigned names and data that contains itself. It is a bug hunt and
 gives no rate of safety.
 
@@ -929,7 +977,8 @@ C4 closes the first gap. We gave it the 137 accepted mutants outside the last ro
 
 The next three gaps are missing features of the schema translation. The fifth is the important one.
 A tool result passed straight to another tool is never checked, and that is the path that injected
-data would take. The type check covers what the program writes, not what the tools return.
+data would take. The type check covers a part of what the program writes (Section 2.2), and nothing
+of what the tools return.
 
 ### 4.9 Tier B: AgentDojo with code as the action
 
@@ -1166,16 +1215,20 @@ analysis as a fail-closed gate on model-written code, with violations the model 
 measure what that costs.
 
 **Types.** Soft typing for Scheme (Wright and Cartwright, 1997) infers types for untyped programs
-and inserts runtime checks where inference fails. Our checker rejects instead of inserting a check,
-except where a value is typed `Any`. Type-constrained decoding (Mündler et al., 2025) stops a model
-from generating an ill-typed program at all. It needs control of the decoder. A gate with repair
-works with a model behind an API.
+and inserts runtime checks where inference fails. Our checker inserts none. It rejects the errors
+that it finds and lets the calls that it cannot judge through (Section 2.2). Type-constrained
+decoding (Mündler et al., 2025) stops a model from generating an ill-typed program at all. It needs
+control of the decoder. A gate with repair works with a model behind an API.
 
 ## 6. Limits
 
 - **Most scores belong to an earlier checker.** Only the Tier A scores of Opus 5.5 and the Tier B
-  scores of GPT-6.2 Sol belong to the current checker, C4. Section 4.6 gives a low estimate at C3
-  for the open-weight models, and only new runs would give their scores.
+  scores of GPT-6.2 Sol belong to C4. Section 4.6 gives a low estimate at C3 for the open-weight
+  models, and only new runs would give their scores.
+- **C4 accepts some endless loops.** Assumption B3 fails, and two bugs that we found after the runs
+  let two more kinds of loop pass (Section 3). We expect that more such bugs exist.
+- **The type check is partial.** It covers only some of the calls, and it misses some errors in
+  those (Sections 2.2 and 3).
 - **Few strong models, one run each.** Opus 5.5 is the only strong model in Tier A, and each arm of
   Section 4.6 ran once on it. GPT-6.2 Sol joins it in Tier B, but has no gated r0 arm there. The
   open-weight models solve 24.2% to 75.2% of the Tier A tasks ungated. The two tiers use different
@@ -1231,12 +1284,13 @@ HumanEval.
 
 The safety side is weaker than the cost side. The gate rejected every mutant of Section 4.7 and
 accepted no prompted program that counted as unsafe. It still accepts some wrongly typed tool
-arguments, and it accepts every tool result passed on to another tool. The models wrote almost no
-unsafe program of their own accord. After the older runs we found and closed six ways past the gate
-(Section 3). A scripted search of the current checker then found no other, but it is a weak search,
-and both models we asked to attack the gate refused. The next measurements that matter are an
-attacker who knows the rules, a second strong model in Tier A, and tasks where unsafe programs arise
-by themselves.
+arguments, every tool result passed on to another tool, and wrong arguments in the calls that the
+type check does not cover. The models wrote almost no unsafe program of their own accord. After the
+older runs we found and closed six ways past the gate (Section 3). A scripted search of C4 then
+found no other, but it is a weak search. We have since found two more kinds of endless loop that C4
+accepts and later versions reject. Both models we asked to attack the gate refused. The next
+measurements that matter are an attacker who knows the rules, a second strong model in Tier A, and
+tasks where unsafe programs arise by themselves.
 
 ## References
 
@@ -1469,7 +1523,8 @@ qwen3.5-27b. These are low estimates for the reason given in Section 4.6.
 ## Appendix D. Artifact
 
 The checker, the scoring code, the run logs and the source of this paper are public at
-https://github.com/Chaos-AI-Projects/scheme-harness-checker.
+https://github.com/Chaos-AI-Projects/scheme-harness-checker. The checker there is newer than C4 and
+has the later fixes that Section 3 describes.
 
 The scoring code regenerates the tables from the committed run logs. Under `paper_eval/results`:
 

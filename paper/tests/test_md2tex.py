@@ -276,7 +276,7 @@ def test_the_paper_names_its_author_contact_address_and_a_fixed_date():
     tex = (PAPER / "preprint.tex").read_text()
     assert "\\newcommand{\\paperauthor}{Jun Sheng}\n" in tex
     assert "\\nolinkurl{jsheng2au@gmail.com}" in tex
-    assert "\\date{30 December 2026}\n" in tex
+    assert "\\date{30 December 2026, corrected 2 January 2027}\n" in tex
 
 
 def test_the_generated_tex_is_ascii_with_balanced_quotes():
@@ -363,7 +363,7 @@ def title_block_and_text(compiled):
 def test_the_title_block_of_the_pdf(compiled):
     lines = [line.strip() for line in title_block_and_text(compiled)[0].splitlines()]
     assert [line for line in lines if line][-3:] == [
-        "Jun Sheng", "jsheng2au@gmail.com", "30 December 2026"]
+        "Jun Sheng", "jsheng2au@gmail.com", "30 December 2026, corrected 2 January 2027"]
 
 
 def test_every_number_in_the_markdown_is_in_the_pdf_equally_often(compiled):

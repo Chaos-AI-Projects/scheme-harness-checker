@@ -4,7 +4,7 @@
 [paper]
 author = 'Jun Sheng'
 email = 'jsheng2au@gmail.com'
-date = '30 December 2026'
+date = '30 December 2026, corrected 2 January 2027'
 
 # One entry per table that needs more than the default. `header` is the table's header row.
 # size: a LaTeX font size. colsep: points between columns. long: may break over pages.

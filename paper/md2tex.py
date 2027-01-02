@@ -6,10 +6,14 @@ layout.toml for the author, the email, the date and the shape of a table, and ru
 
     python3 md2tex.py && tectonic preprint.tex
 
+Given the path of another layout file, it converts that layout's `source` with that layout's
+`preamble`, both beside the layout file.
+
 It needs the markdown-it-py package. The output uses only ASCII and standard packages, so pdfLaTeX
 and XeLaTeX can both read it. Markup that the paper does not use yet stops the script with an error.
 """
 import re
+import sys
 import textwrap
 import tomllib
 from pathlib import Path
@@ -171,11 +175,14 @@ def guard(text):
 class Numbering:
     """The numbers LaTeX will print, checked against the numbers typed in the markdown."""
 
-    def __init__(self):
+    def __init__(self, unnumbered=()):
+        self.unnumbered = unnumbered
         self.counts = [0, 0]
         self.appendices = 0
 
     def heading(self, level, text):
+        if level == 2 and text in self.unnumbered:
+            return rf"\section*{{{prose(text)}}}"
         if level == 2 and (match := re.fullmatch(r"Appendix ([A-Z])\. (.*)", text)):
             self.appendices += 1
             expected, typed = chr(ord("A") + self.appendices - 1), match[1]
@@ -235,7 +242,7 @@ class Converter:
         self.tokens = MarkdownIt().enable("table").parse(markdown)
         self.at = 0
         self.hints = {entry["header"]: entry for entry in layout["table"]}
-        self.numbering = Numbering()
+        self.numbering = Numbering(layout["paper"].get("unnumbered", ()))
         self.figures = 0
 
     def take(self, kind=None):
@@ -327,7 +334,7 @@ class Converter:
             return self.references()
         return self.numbering.heading(level, text)
 
-    def document(self, paper):
+    def document(self, paper, preamble):
         self.take("heading_open")
         title = prose(self.take("inline").content)
         self.take("heading_close")
@@ -336,24 +343,27 @@ class Converter:
             blocks.append(self.block())
         if self.hints:
             raise ValueError(f"layout.toml describes tables that are not there: {list(self.hints)}")
-        head = PREAMBLE.replace("@TITLE@", title)
-        for key in ("author", "email", "date"):
-            head = head.replace(f"@{key.upper()}@", paper[key])
+        values = paper | {"title": title}
+        head = re.sub(r"@([A-Z]+)@", lambda match: values[match[1].lower()], preamble)
         return head + "\n" + "\n\n".join(blocks) + "\n\n\\end{document}\n"
 
 
-def convert(markdown, layout):
-    return Converter(markdown, layout).document(layout["paper"])
+def convert(markdown, layout, preamble=PREAMBLE):
+    return Converter(markdown, layout).document(layout["paper"], preamble)
 
 
-def read_layout():
-    return tomllib.loads((HERE / "layout.toml").read_text())
+def read_layout(path=HERE / "layout.toml"):
+    return tomllib.loads(Path(path).read_text())
 
 
-def main():
-    tex = convert((HERE / "preprint.md").read_text(), read_layout())
-    (HERE / "preprint.tex").write_text(tex)
+def main(path=HERE / "layout.toml"):
+    path = Path(path).resolve()
+    layout = read_layout(path)
+    paper = layout["paper"]
+    source = path.parent / paper.get("source", "preprint.md")
+    preamble = (path.parent / paper["preamble"]).read_text() if "preamble" in paper else PREAMBLE
+    source.with_suffix(".tex").write_text(convert(source.read_text(), layout, preamble))
 
 
 if __name__ == "__main__":
-    main()
+    main(*sys.argv[1:])

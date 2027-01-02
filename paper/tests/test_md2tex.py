@@ -122,6 +122,28 @@ def test_title_block_holds_the_author_in_one_macro():
             "\\date{1 May 2020}\n") in tex
 
 
+def test_a_layout_may_bring_its_own_preamble():
+    tex = md2tex.convert("# A 100% Title\n\ntext", {"paper": {"series": "V"}, "table": []},
+                         "\\title{@TITLE@}\n\\date{@SERIES@}\n\\maketitle\n")
+    assert tex == ("\\title{A 100\\% Title}\n\\date{V}\n\\maketitle\n\ntext\n\n"
+                   "\\end{document}\n")
+
+
+def test_a_value_the_preamble_asks_for_must_be_in_the_layout():
+    with pytest.raises(KeyError, match="email"):
+        md2tex.convert("# T\n\ntext", {"paper": {"author": "A", "date": "D"}, "table": []})
+
+
+def test_only_the_headings_the_layout_names_may_go_without_a_number():
+    layout = {"paper": LAYOUT["paper"] | {"unnumbered": ["Data & code"]}, "table": []}
+    assert body("## 1. A\n\n## Data & code\n\n## 2. B", layout).split("\n\n") == [
+        "\\section{A}", "\\section*{Data \\& code}", "\\section{B}"]
+    with pytest.raises(ValueError, match="without a number"):
+        body("## Other", layout)
+    with pytest.raises(ValueError, match="without a number"):
+        body("### Data & code", layout)
+
+
 def test_abstract_is_an_environment():
     assert body("## Abstract\n\nShort.\n\n## 1. One\n\nText.") == (
         "\\begin{abstract}\nShort.\n\\end{abstract}\n\n\\section{One}\n\nText.")
@@ -320,6 +342,16 @@ def test_the_script_writes_the_tex_beside_the_markdown(tmp_path):
         shutil.copy(PAPER / name, tmp_path)
     subprocess.run([sys.executable, str(tmp_path / "md2tex.py")], check=True, cwd="/")
     assert (tmp_path / "preprint.tex").read_text() == (PAPER / "preprint.tex").read_text()
+
+
+def test_the_script_converts_the_paper_of_another_layout(tmp_path):
+    (tmp_path / "other.toml").write_text(
+        'table = []\n[paper]\nsource = "note.md"\npreamble = "head.tex"\n')
+    (tmp_path / "head.tex").write_text("\\title{@TITLE@}\n")
+    (tmp_path / "note.md").write_text("# T\n\ntext")
+    subprocess.run([sys.executable, str(PAPER / "md2tex.py"), "other.toml"], check=True,
+                   cwd=tmp_path)
+    assert (tmp_path / "note.tex").read_text() == "\\title{T}\n\ntext\n\n\\end{document}\n"
 
 
 @pytest.fixture(scope="module")
